@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="400" viewBox="0 0 800 400" role="img" aria-label="The rebuild as eight steps: install, fetch models, get data, voice rows, baseline, eval material, run stages, check the md5">
+  <title>Rebuild v0.0.5, step by step</title>
+  <defs>
+    <marker id="arrow-down" viewBox="0 0 10 10" refX="5" refY="9" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0,0 L10,0 L5,10 z" fill="#57606a"/>
+    </marker>
+  </defs>
+  <g font-family="sans-serif" font-size="14">
+    <g>
+      <rect x="20" y="10" width="760" height="40" rx="8" fill="#f6f8fa" stroke="#d0d7de"/>
+      <circle cx="48" cy="30" r="13" fill="#0969da"/>
+      <text x="48" y="35" text-anchor="middle" font-size="13" font-weight="600" fill="#ffffff">1</text>
+      <text x="72" y="35" font-weight="600" fill="#24292f">Install</text>
+      <text x="150" y="35" fill="#57606a">pip install, build the runtime</text>
+      <rect x="20" y="58" width="760" height="40" rx="8" fill="#f6f8fa" stroke="#d0d7de"/>
+      <circle cx="48" cy="78" r="13" fill="#0969da"/>
+      <text x="48" y="83" text-anchor="middle" font-size="13" font-weight="600" fill="#ffffff">2</text>
+      <text x="72" y="83" font-weight="600" fill="#24292f">Fetch models</text>
+      <text x="195" y="83" fill="#57606a">base, codec, Sidon, Qwen3-ASR, SenseVoice</text>
+      <rect x="20" y="106" width="760" height="40" rx="8" fill="#f6f8fa" stroke="#d0d7de"/>
+      <circle cx="48" cy="126" r="13" fill="#0969da"/>
+      <text x="48" y="131" text-anchor="middle" font-size="13" font-weight="600" fill="#ffffff">3</text>
+      <text x="72" y="131" font-weight="600" fill="#24292f">Get data</text>
+      <text x="160" y="131" fill="#57606a">Common Voice yue and zh-HK, donor ids</text>
+      <rect x="20" y="154" width="760" height="40" rx="8" fill="#f6f8fa" stroke="#d0d7de"/>
+      <circle cx="48" cy="174" r="13" fill="#0969da"/>
+      <text x="48" y="179" text-anchor="middle" font-size="13" font-weight="600" fill="#ffffff">4</text>
+      <text x="72" y="179" font-weight="600" fill="#24292f">Voice rows</text>
+      <text x="178" y="179" fill="#57606a">build the released model, point VOICE_SOURCE at it</text>
+      <rect x="20" y="202" width="760" height="40" rx="8" fill="#f6f8fa" stroke="#d0d7de"/>
+      <circle cx="48" cy="222" r="13" fill="#0969da"/>
+      <text x="48" y="227" text-anchor="middle" font-size="13" font-weight="600" fill="#ffffff">5</text>
+      <text x="72" y="227" font-weight="600" fill="#24292f">Baseline</text>
+      <text x="160" y="227" fill="#57606a">v0.0.1 GGUF for the measures</text>
+      <rect x="20" y="250" width="760" height="40" rx="8" fill="#f6f8fa" stroke="#d0d7de"/>
+      <circle cx="48" cy="270" r="13" fill="#0969da"/>
+      <text x="48" y="275" text-anchor="middle" font-size="13" font-weight="600" fill="#ffffff">6</text>
+      <text x="72" y="275" font-weight="600" fill="#24292f">Eval material</text>
+      <text x="195" y="275" fill="#57606a">your own held-out lines and prose</text>
+      <rect x="20" y="298" width="760" height="40" rx="8" fill="#f6f8fa" stroke="#d0d7de"/>
+      <circle cx="48" cy="318" r="13" fill="#0969da"/>
+      <text x="48" y="323" text-anchor="middle" font-size="13" font-weight="600" fill="#ffffff">7</text>
+      <text x="72" y="323" font-weight="600" fill="#24292f">Run stages</text>
+      <text x="185" y="323" fill="#57606a">in order, read each record</text>
+      <rect x="20" y="346" width="760" height="40" rx="8" fill="#0969da" stroke="#0969da"/>
+      <circle cx="48" cy="366" r="13" fill="#ffffff"/>
+      <text x="48" y="371" text-anchor="middle" font-size="13" font-weight="600" fill="#0969da">8</text>
+      <text x="72" y="371" font-weight="600" fill="#ffffff">Check</text>
+      <text x="140" y="371" font-family="monospace" font-size="13" fill="#ffffff">talker md5 = 672040405ec852babf6accc15d82f81a</text>
+    </g>
+    <g stroke="#57606a" stroke-width="1.5">
+      <line x1="48" y1="52" x2="48" y2="56" marker-end="url(#arrow-down)"/>
+      <line x1="48" y1="100" x2="48" y2="104" marker-end="url(#arrow-down)"/>
+      <line x1="48" y1="148" x2="48" y2="152" marker-end="url(#arrow-down)"/>
+      <line x1="48" y1="196" x2="48" y2="200" marker-end="url(#arrow-down)"/>
+      <line x1="48" y1="244" x2="48" y2="248" marker-end="url(#arrow-down)"/>
+      <line x1="48" y1="292" x2="48" y2="296" marker-end="url(#arrow-down)"/>
+      <line x1="48" y1="340" x2="48" y2="344" marker-end="url(#arrow-down)"/>
+    </g>
+  </g>
+</svg>

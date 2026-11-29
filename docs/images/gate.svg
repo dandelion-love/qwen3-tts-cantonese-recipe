@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="260" viewBox="0 0 800 260" role="img" aria-label="Three gate parts feeding into the release requirements: no veto, the owner's listen, GGUF loads in Studio">
+  <title>The release gate: three parts</title>
+  <defs>
+    <marker id="arrow-down" viewBox="0 0 10 10" refX="5" refY="9" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0,0 L10,0 L5,10 z" fill="#57606a"/>
+    </marker>
+  </defs>
+  <g font-family="sans-serif">
+    <rect x="10" y="16" width="250" height="96" rx="10" fill="#f6f8fa" stroke="#d0d7de"/>
+    <text x="30" y="50" font-size="15" font-weight="600" fill="#24292f">Part A — short lines</text>
+    <text x="30" y="76" font-size="13" fill="#57606a">8 tests, 200 lines x 2 draws.</text>
+    <text x="30" y="96" font-size="13" fill="#57606a">Vetoes decide the verdict.</text>
+    <rect x="275" y="16" width="250" height="96" rx="10" fill="#f6f8fa" stroke="#d0d7de"/>
+    <text x="295" y="50" font-size="15" font-weight="600" fill="#24292f">Part B — long prose</text>
+    <text x="295" y="76" font-size="13" fill="#57606a">4 tests at ceiling 45.</text>
+    <text x="295" y="96" font-size="13" fill="#57606a">Tables, not code here.</text>
+    <rect x="540" y="16" width="250" height="96" rx="10" fill="#f6f8fa" stroke="#d0d7de"/>
+    <text x="560" y="50" font-size="15" font-weight="600" fill="#24292f">Part C — the ear</text>
+    <text x="560" y="76" font-size="13" fill="#57606a">The owner's listen, on a</text>
+    <text x="560" y="96" font-size="13" fill="#57606a">page registered before it.</text>
+    <g stroke="#57606a" stroke-width="1.5">
+      <line x1="135" y1="114" x2="135" y2="136" marker-end="url(#arrow-down)"/>
+      <line x1="400" y1="114" x2="400" y2="136" marker-end="url(#arrow-down)"/>
+      <line x1="665" y1="114" x2="665" y2="136" marker-end="url(#arrow-down)"/>
+    </g>
+    <rect x="10" y="140" width="780" height="56" rx="10" fill="#0969da" stroke="#0969da"/>
+    <text x="400" y="175" text-anchor="middle" font-size="15" font-weight="600" fill="#ffffff">Release needs: no veto, the owner's listen, GGUF loads in Studio</text>
+    <text x="400" y="224" text-anchor="middle" font-size="13" fill="#57606a">The tests may veto; they never close. A candidate is tested against v0.0.1, every voice on its own.</text>
+  </g>
+</svg>

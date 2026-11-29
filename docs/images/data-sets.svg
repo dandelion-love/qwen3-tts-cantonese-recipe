@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="280" viewBox="0 0 800 280" role="img" aria-label="Three sets: yue 22.0 given pre-selected, zh-HK 27.0 selected from the MDC archive, donor clips given pre-selected">
+  <title>Where the data starts: three sets</title>
+  <g font-family="sans-serif">
+    <rect x="10" y="10" width="250" height="260" rx="10" fill="#f6f8fa" stroke="#d0d7de"/>
+    <text x="30" y="48" font-size="16" font-weight="600" fill="#24292f">yue 22.0</text>
+    <text x="30" y="76" font-size="13" fill="#57606a">Given pre-selected:</text>
+    <text x="30" y="96" font-size="13" fill="#57606a">55,668 clips, audio +</text>
+    <text x="30" y="116" font-size="13" fill="#57606a">transcripts.tsv</text>
+    <text x="30" y="156" font-size="13" fill="#57606a">Ingest trims to v0.0.1's</text>
+    <text x="30" y="176" font-size="13" fill="#57606a">33,104 rows.</text>
+    <text x="30" y="216" font-size="13" fill="#57606a">The 22.0 pool itself is</text>
+    <text x="30" y="236" font-size="13" fill="#57606a">no longer held.</text>
+    <rect x="275" y="10" width="250" height="260" rx="10" fill="#f6f8fa" stroke="#d0d7de"/>
+    <text x="295" y="48" font-size="16" font-weight="600" fill="#24292f">zh-HK 27.0</text>
+    <text x="295" y="76" font-size="13" fill="#57606a">Selected here from the</text>
+    <text x="295" y="96" font-size="13" fill="#57606a">MDC archive:</text>
+    <text x="295" y="116" font-size="13" fill="#57606a">60,329 clips (81 h)</text>
+    <text x="295" y="156" font-size="13" fill="#57606a">The only set that can be</text>
+    <text x="295" y="176" font-size="13" fill="#57606a">re-selected by download.</text>
+    <text x="295" y="216" font-size="13" fill="#57606a">No register filter on</text>
+    <text x="295" y="236" font-size="13" fill="#57606a">language data.</text>
+    <rect x="540" y="10" width="250" height="260" rx="10" fill="#f6f8fa" stroke="#d0d7de"/>
+    <text x="560" y="48" font-size="16" font-weight="600" fill="#24292f">Donor, 343 clips</text>
+    <text x="560" y="76" font-size="13" fill="#57606a">Given pre-selected:</text>
+    <text x="560" y="96" font-size="13" fill="#57606a">348 clips; ingest trims</text>
+    <text x="560" y="116" font-size="13" fill="#57606a">to 343.</text>
+    <text x="560" y="156" font-size="13" fill="#57606a">From 22.0 the donor has</text>
+    <text x="560" y="176" font-size="13" fill="#57606a">777 clips, so a re-selection</text>
+    <text x="560" y="196" font-size="13" fill="#57606a">would be a different set.</text>
+    <text x="560" y="236" font-size="13" fill="#57606a">Release unknown.</text>
+  </g>
+</svg>

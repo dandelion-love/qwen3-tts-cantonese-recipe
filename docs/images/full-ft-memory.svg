@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="300" viewBox="0 0 800 300" role="img" aria-label="Bar chart of peak reserved memory in GiB: fp32 masters batch 1 at 8.78, batch 2 at 8.72, batch 8 at 9.80; stochastic rounding batch 1 at 4.37, batch 8 at 5.36, against a 12 GiB card">
+  <title>Full fine-tuning memory on a 12 GB card</title>
+  <g font-family="sans-serif">
+    <text x="400" y="26" text-anchor="middle" font-size="13" fill="#57606a">Peak reserved GiB, 0.6B base, RTX 3080 Ti — blue: fp32 masters, light blue: stochastic rounding</text>
+    <line x1="60" y1="60" x2="740" y2="60" stroke="#d0d7de" stroke-width="1.5" stroke-dasharray="5 5"/>
+    <text x="736" y="50" text-anchor="end" font-size="12" fill="#57606a">12 GiB card</text>
+    <line x1="60" y1="240" x2="740" y2="240" stroke="#57606a" stroke-width="1.5"/>
+    <g>
+      <rect x="100" y="108" width="80" height="132" fill="#0969da"/>
+      <text x="140" y="98" text-anchor="middle" font-size="13" font-weight="600" fill="#24292f">8.78</text>
+      <text x="140" y="260" text-anchor="middle" font-size="12" fill="#57606a">masters, batch 1</text>
+      <rect x="240" y="109" width="80" height="131" fill="#0969da"/>
+      <text x="280" y="99" text-anchor="middle" font-size="13" font-weight="600" fill="#24292f">8.72</text>
+      <text x="280" y="260" text-anchor="middle" font-size="12" fill="#57606a">masters, batch 2</text>
+      <rect x="380" y="93" width="80" height="147" fill="#0969da"/>
+      <text x="420" y="83" text-anchor="middle" font-size="13" font-weight="600" fill="#24292f">9.80</text>
+      <text x="420" y="260" text-anchor="middle" font-size="12" fill="#57606a">masters, batch 8</text>
+      <rect x="520" y="174" width="80" height="66" fill="#54aeff"/>
+      <text x="560" y="164" text-anchor="middle" font-size="13" font-weight="600" fill="#24292f">4.37</text>
+      <text x="560" y="260" text-anchor="middle" font-size="12" fill="#57606a">sr, batch 1</text>
+      <rect x="640" y="160" width="80" height="80" fill="#54aeff"/>
+      <text x="680" y="150" text-anchor="middle" font-size="13" font-weight="600" fill="#24292f">5.36</text>
+      <text x="680" y="260" text-anchor="middle" font-size="12" fill="#57606a">sr, batch 8</text>
+    </g>
+    <text x="400" y="290" text-anchor="middle" font-size="12" fill="#57606a">bf16_master_fp32 (masters) vs bf16_sr (sr), --full_ft_scope all, --freeze_text_embedding, 594.6M trainable</text>
+  </g>
+</svg>

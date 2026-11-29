@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="200" viewBox="0 0 800 200" role="img" aria-label="Three steps: point at the 0.6B base, derive each voice with the speaker encoder, convert with the pinned runtime">
+  <title>Building on the 0.6B base</title>
+  <defs>
+    <marker id="arrow-right" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#57606a"/>
+    </marker>
+  </defs>
+  <g font-family="sans-serif">
+    <rect x="10" y="50" width="230" height="84" rx="8" fill="#f6f8fa" stroke="#d0d7de"/>
+    <text x="125" y="82" text-anchor="middle" font-size="14" font-weight="600" fill="#24292f">1 Point at the 0.6B base</text>
+    <text x="125" y="106" text-anchor="middle" font-size="12" fill="#57606a">[train].model_size = "0b6"</text>
+    <line x1="244" y1="92" x2="276" y2="92" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow-right)"/>
+    <rect x="280" y="50" width="240" height="84" rx="8" fill="#f6f8fa" stroke="#d0d7de"/>
+    <text x="400" y="82" text-anchor="middle" font-size="14" font-weight="600" fill="#24292f">2 Derive each voice</text>
+    <text x="400" y="106" text-anchor="middle" font-size="12" fill="#57606a">speaker encoder over clips, 1024 wide</text>
+    <line x1="524" y1="92" x2="556" y2="92" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow-right)"/>
+    <rect x="560" y="50" width="230" height="84" rx="8" fill="#f6f8fa" stroke="#d0d7de"/>
+    <text x="675" y="82" text-anchor="middle" font-size="14" font-weight="600" fill="#24292f">3 Convert</text>
+    <text x="675" y="106" text-anchor="middle" font-size="12" fill="#57606a">same pinned runtime, both sizes</text>
+    <text x="400" y="172" text-anchor="middle" font-size="13" fill="#57606a">The released voice rows are 2048 wide and cannot be copied to a 1024-wide embedding.</text>
+  </g>
+</svg>
