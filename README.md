@@ -6,6 +6,23 @@ The recipe that builds **[hk-cantonese-cc0](https://huggingface.co/jmtl/hk-canto
 |---|---|---|
 | **v0.0.5** (2026-10-25) | [adapter](https://huggingface.co/jmtl/hk-cantonese-cc0-qwen3-tts) · [GGUF](https://huggingface.co/jmtl/hk-cantonese-cc0-qwen3-tts-GGUF) (tag `v0.0.5` on both) | tag `v0.0.5`, `recipe.toml` with `seed = 2` |
 
+## Quick start: one command
+
+Set the paths ([docs/commands.md](docs/commands.md) lists them and the models to fetch), then:
+
+```bash
+pip install -r requirements.txt
+bash scripts/build_gguf_runtime.sh                 # the pinned GGUF runtime
+python recipe.py run --profile 1_7b --dry-run      # every stage's command, and the pins checked; runs nothing
+python recipe.py run --profile 1_7b                # select > cleanup > sets > train > bake > convert > verify
+```
+
+`run` checks the profile's pinned inputs first (base model revision, trainer, runtime, seed, and each set's selection
+once selected), and refuses an unpinned one by name. It writes `qwen-talker-<key>-q8_0.gguf`, the Q4_0 talker made
+from it, and a `SHA256SUMS`, then `verify` compares them with the profile's recorded release hashes. Rerun it to resume
+after the last finished stage; a failing stage stops the run and names its log. The stages one by one, with their
+times, are in [docs/commands.md](docs/commands.md).
+
 ## Three ways in
 
 ![Use the voice, rebuild v0.0.5, or build your own voice](docs/images/three-doors.svg)

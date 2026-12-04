@@ -191,6 +191,10 @@ voice_audio = {}
 [convert]
 key = "recipe-h1"                          # the GGUF cache key (qwen-talker-<key>-q8_0.gguf)
 quant = "q8_0"
+q4_0 = true                                # also qwen-talker-<key>-q4_0.gguf: Q4_0 on the transformer blocks' linear
+                                           # weights only, made from the q8_0 file by scripts/cp_requant.py; heads,
+                                           # embeddings and norms stay q8_0. The 1.7B release ships it as the default
+                                           # talker. Off on a 0.6B build: there an ASR check found it dropping text.
 
 # ---------------------------------------------------------------------------------------------------- 7. evaluation
 [eval]
@@ -258,3 +262,39 @@ draws = 1
 floor_mode = "reseed"                      # reseed: the floor is draw-to-draw noise; repeat: same seeds (reads 0 on GGUF)
 scorer = ""                                # optional "module:function" adding measures; empty = none, nothing imported
 rules = { runaway_s_per_char = 0.6, silence_speech_s = 0.3, silence_rms = 0.003, skip_min_run = 4 }
+
+# ---------------------------------------------------------------------------------------------------- profiles
+# `python recipe.py run --profile NAME` runs every stage from data selection to the GGUF files and verifies them. A
+# [profile.NAME] lays its tables over the ones above, so it names only what differs; its pins, release, stages and
+# published tables are the profile's own (recipe.py, PROFILES). A pinned value that does not match refuses the run.
+[profile.1_7b]
+# This file's recipe on the 1.7B base: v0.0.5's training with the register filter removed from the language data.
+# Its release hashes are not recorded yet: no build of this exact recipe has been published. To rebuild v0.0.5
+# itself, check out the tag v0.0.5 (docs/rebuild-v0.0.5.md).
+
+[profile.1_7b.pins]
+base_model_revision = "fd4b254389122332181a7c3db7f27e918eec64e3"   # Qwen/Qwen3-TTS-12Hz-1.7B-Base
+datasets = { language = "Common Voice yue 22.0", zhhk = "Common Voice zh-HK 27.0, Mozilla Data Collective archive common-voice-scripted-speech-27-0-chines-26ba81db.tar.gz", speaker = "the donor's clips in Common Voice yue 22.0" }
+# sha256 of each set's selected transcripts.tsv. "record": this build establishes it (no build since the register
+# filter was dropped has measured it); copy the value from records/select.json once a build is released.
+selection_sha256 = { language = "record", zhhk = "record", speaker = "record" }
+trainer_sha256 = "a2f85ae1a005d2d3e8f938ff33b9451684fbdcdd7a28703294777014fb40b8b1"   # trainer/sft_12hz_lora_mlflow.py
+runtime_pin = "16bb5afcd06311031c72a8488f8d59660dc2fb46"   # qwen3-tts.cpp, scripts/build_gguf_runtime.sh
+# The seed is [train].seed; the run refuses a profile without one.
+
+[profile.1_7b.release]
+# sha256 per file the convert stage writes, as the profile's release published them. "" = not recorded yet: verify
+# reports the file as "not recorded" and the build as unverified. Fill these from a released build's SHA256SUMS.
+"qwen-talker-recipe-h1-q8_0.gguf" = ""
+"qwen-talker-recipe-h1-q4_0.gguf" = ""
+"qwen-tokenizer-12hz-q8_0.gguf" = "7771c653aea5d26cdbf461cf00279b78e6c97af5f313da3a8cb3d2b61b837824"
+
+[profile.1_7b.stages]
+# One digest per stage's outputs, from the released build's records (verify prints them as stage_digests), so a
+# mismatch names the first stage that differs. Empty until a build of this profile is released.
+
+[profile.1_7b.published]
+# The published v0.0.5 GGUF talkers (jmtl/hk-cantonese-cc0-qwen3-tts-GGUF). `recipe.py requant-check --profile 1_7b
+# --q8 <the q8_0 file>` rebuilds the Q4_0 talker from the q8_0 file alone and compares it with q4_0.
+q8_0 = "4eb27e5a3434d15ca818814b8e4f0f1941716654afb8543866732b62f9227041"
+q4_0 = "90ab4088135cd5337aaffee4addcde5437b33bcdc3d542cda225d4908c4b762f"

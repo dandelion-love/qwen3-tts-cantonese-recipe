@@ -37,6 +37,8 @@ python recipe.py pages                             # 8   (GPU: the redraw)
 python recipe.py score                             # any time after 4a or 4b: the saved checkpoints, scored
 ```
 
+Or all of them in one command, which also verifies the result: `python recipe.py run --profile 1_7b` (below).
+
 Add `--dry-run` to any stage to print what it would run. Every stage writes `$RECIPE_WORK/records/<stage>.json` (commands, data sha256, MLflow run id, this repository's commit) and logs to `$RECIPE_WORK/logs/`. Those records ship with any weights this recipe produces.
 
 ## Fetch the models once
@@ -54,3 +56,39 @@ hf download FunAudioLLM/SenseVoiceSmall \
 ```
 
 Those locations are where the code looks (the HF cache for the tokenizer and Qwen3-ASR; the snapshot directory above for SenseVoice, the aligner and second recogniser). The `w2v-bert-2.0-fe/preprocessor_config.json` the recipe looks for was not fetched by a recorded command; it is a `SeamlessM4TFeatureExtractor` config (80 mel bins, 16 kHz, stride 2), which is what facebook/w2v-bert-2.0 ships. Compare before relying on it.
+
+## One command: `run --profile`
+
+`python recipe.py run --profile NAME` runs `check`, `select`, `cleanup`, `sets`, `train-lang`, `train-spk`, `bake`,
+`convert` and `verify` in that order. A profile is a `[profile.NAME]` table in `recipe.toml` that names only what
+differs from the tables above it, plus its own `pins`, `release`, `stages` and `published` tables.
+
+- **Pins.** Before anything runs, the profile must pin the base model's revision, the datasets, each set's selection
+  sha256, the trainer's sha256, the runtime commit, and `[train].seed`. A missing pin is refused by name, and so is a
+  trainer or runtime that differs from its pin. The base model's revision is checked when `hf download --local-dir`
+  recorded it. Each selection is checked right after `select`, unless its pin is `"record"`, which means this build
+  establishes it.
+- **Resume.** A stage is finished when `records/<stage>.json` exists and was written by the same profile. A rerun
+  skips finished stages. The first stage that fails stops the run, which prints that stage's log.
+- **Convert.** It writes the q8_0 talker. With `[convert].q4_0 = true` it also writes a Q4_0 talker from the q8_0
+  file, using the vendored `scripts/cp_requant.py`. Only the transformer blocks' linear weights become Q4_0; heads,
+  embeddings and norms stay q8_0. It then writes `SHA256SUMS` beside them.
+- **Verify.** It compares `SHA256SUMS` with `[profile.NAME.release]` and reports each file as match, MISMATCH,
+  missing or not recorded. On a mismatch, it compares each stage's recorded output digest with
+  `[profile.NAME.stages]` and names the first stage that differs. `records/verify.json` holds every stage's digest,
+  ready to copy into the profile once a build is released.
+- **Requant check.** `python recipe.py requant-check --profile 1_7b --q8 <the published q8_0 talker>` rebuilds the
+  Q4_0 talker from the published q8_0 file alone, and compares it with the published Q4_0's sha256.
+
+The `1_7b` profile's release hashes are not recorded yet: this recipe without the register filter has not been
+released. `verify` reports its talkers as "not recorded" until they are.
+
+### Expected times on a 12 GB card (RTX 3080 Ti)
+
+| Stage | Time | Source |
+|---|---|---|
+| `train-lang` | about 7 h on v0.0.5's 62,608 rows; longer now, since the language sets are no longer register-filtered | the v0.0.5 rebuild |
+| every other stage, together | about 1 h | the v0.0.5 rebuild, about 8 h end to end |
+| `convert`'s Q4_0 step | 20 s (CPU) | `requant-check` on the published 1.7B q8_0 talker, under WSL |
+
+The other stages have not been timed one by one.
