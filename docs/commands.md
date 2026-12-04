@@ -89,5 +89,6 @@ released. `verify` reports its talkers as "not recorded" until they are.
 |---|---|---|
 | `train-lang` | about 7 h on v0.0.5's 62,608 rows; longer now, since the language sets are no longer register-filtered | the v0.0.5 rebuild |
 | every other stage, together | about 1 h | the v0.0.5 rebuild, about 8 h end to end |
+| `convert`'s Q4_0 step | 20 s (CPU) | `requant-check` on the published 1.7B q8_0 talker, under WSL |
 
-The other stages, including `convert`'s Q4_0 step, have not been timed one by one.
+The other stages have not been timed one by one.
