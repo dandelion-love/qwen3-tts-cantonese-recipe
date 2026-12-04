@@ -547,11 +547,15 @@ def stage_convert(r: Recipe) -> None:
     rec = {"gguf_dir": str(gguf_dir(r)), "key": c["key"], "quant": c["quant"], "q4_0": bool(c.get("q4_0")),
            "model_size": model_size(r)}
     if not r.dry:
-        files = made + sorted(gguf_dir(r).glob("qwen-tokenizer-*.gguf"))
+        for f in made:
+            if not f.is_file():                     # verify reports it as missing
+                print(f"WARNING convert: {f} was not written")
+        files = [f for f in made if f.is_file()] + sorted(gguf_dir(r).glob("qwen-tokenizer-*.gguf"))
         sums = {f.name: sha256(f) for f in files}
-        (gguf_dir(r) / "SHA256SUMS").write_text("".join(f"{h}  {n}\n" for n, h in sums.items()), encoding="utf-8")
+        if gguf_dir(r).is_dir():                    # the converter makes it; never created here
+            (gguf_dir(r) / "SHA256SUMS").write_text("".join(f"{h}  {n}\n" for n, h in sums.items()), encoding="utf-8")
         rec["sha256"] = sums
-        rec["talker"] = {t.name: hashlib.md5(t.read_bytes()).hexdigest() for t in made}   # md5: as v0.0.5 was quoted
+        rec["talker"] = {t.name: hashlib.md5(t.read_bytes()).hexdigest() for t in made if t.is_file()}   # as v0.0.5 was quoted
     r.record("convert", rec)
 
 
