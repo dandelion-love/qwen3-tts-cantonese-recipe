@@ -31,6 +31,10 @@ THIRD-PARTY COMPONENTS (fetched or built by the user unless marked vendored)
     commit 16bb5afcd06311031c72a8488f8d59660dc2fb46 plus external/qwen3-tts-cpp/patches/ (this project's
     resident --serve mode). Not vendored: the build clones upstream.
 
+  cp_requant.py (the Q4_0 talker)          MIT
+    https://github.com/dandelion-love/ggtts, crates/ggtts-qwen3-tts/scripts/cp_requant.py. Vendored unchanged
+    as scripts/cp_requant.py; the convert stage runs it.
+
   Mozilla Common Voice (yue)               CC0-1.0, under Mozilla Data Collective's terms of access
     Downloaded by the user. Never re-hosted here.
 

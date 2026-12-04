@@ -16,7 +16,14 @@
     python recipe.py score                       after 4a/4b: every saved step-<N> of a phase scored from disk ([score])
     python recipe.py status                      the store's layers
 
+    python recipe.py run --profile 1_7b          ONE COMMAND: check, select, cleanup, sets, train-lang, train-spk, bake,
+                                                 convert, verify, in order; resumes after the last finished stage
+    python recipe.py verify --profile 1_7b       the build's SHA256SUMS against the profile's recorded release hashes
+    python recipe.py requant-check --profile 1_7b --q8 FILE
+                                                 the Q4_0 talker rebuilt from a published q8_0 file alone, checked
+
 Every stage takes --dry-run (print what it would run and exit) and --config (default recipe.toml beside this file).
+--profile NAME applies [profile.NAME] from the config over its tables (PROFILES below).
 All hyperparameters, thresholds and paths are in recipe.toml; nothing here is a number of the recipe.
 
 WHERE THINGS GO. Everything the recipe writes lands under [paths].work, which must be outside this repository: audio,
@@ -68,10 +75,11 @@ def expand(value: str) -> str:
 
 
 class Recipe:
-    def __init__(self, config: Path, dry: bool):
-        self.cfg = tomllib.loads(config.read_text(encoding="utf-8"))
+    def __init__(self, config: Path, dry: bool, profile: str | None = None):
+        self.cfg, self.prof = load_profile(tomllib.loads(config.read_text(encoding="utf-8")), profile)
         self.config_path = config
         self.dry = dry
+        self.profile = profile
         check_register(self.cfg)
         self.paths = {k: expand(v) for k, v in self.cfg["paths"].items()}
         self.py = self.paths.get("python") or sys.executable
@@ -132,7 +140,7 @@ class Recipe:
 
     def record(self, stage: str, rec: dict) -> None:
         rec = {"stage": stage, "finished": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "recipe_commit": code_commit(),
-               "config_sha256": sha256(self.config_path), **rec}
+               "config_sha256": sha256(self.config_path), "profile": self.profile, **rec}
         if self.dry:
             return
         print(json.dumps(rec, indent=1, ensure_ascii=False, default=str))
@@ -156,6 +164,11 @@ def sha256(p: Path) -> str:
         for b in iter(lambda: f.read(1 << 22), b""):
             h.update(b)
     return h.hexdigest()
+
+
+def weights_sha256(d: Path) -> dict[str, str]:
+    """sha256 of every *.safetensors in a checkpoint directory: what a stage's weights are, for verify."""
+    return {f.name: sha256(f) for f in sorted(Path(d).glob("*.safetensors"))}
 
 
 def code_commit() -> str:
@@ -444,7 +457,8 @@ def train(r: Recipe, phase: str, init: Path, data: Path, extra: list) -> dict:
     cfg = json.loads((out / "final_merged" / "config.json").read_text(encoding="utf-8"))
     rec = {"command": [str(c) for c in cmd], "wall_s": round(time.time() - t0), "data_sha256": sha256(data),
            "mlflow_run_id": mlflow_run_id(db), "card_free": card_free, "tts_model_type": cfg.get("tts_model_type"),
-           "tts_model_size": cfg.get("tts_model_size"), "spk_id": cfg.get("talker_config", {}).get("spk_id")}
+           "tts_model_size": cfg.get("tts_model_size"), "spk_id": cfg.get("talker_config", {}).get("spk_id"),
+           "weights_sha256": weights_sha256(out / "final_merged")}
     require_size(cfg, model_size(r), f"{phase} export")
     return rec
 
@@ -508,7 +522,8 @@ def stage_bake(r: Recipe) -> None:
     cmd = bake_command(r)
     r.run("bake", cmd)
     r.record("bake", {"target": str(export_dir(r)), "source": r.paths.get("voice_source") or None,
-                      "model_size": model_size(r), "voices": r.cfg["bake"]["voices"], "voice_audio": voice_audio(r)})
+                      "model_size": model_size(r), "voices": r.cfg["bake"]["voices"], "voice_audio": voice_audio(r),
+                      "weights_sha256": None if r.dry else weights_sha256(export_dir(r))})
 
 
 def stage_convert(r: Recipe) -> None:
@@ -520,10 +535,23 @@ def stage_convert(r: Recipe) -> None:
             raise SystemExit(f"spk_id {cfg['talker_config'].get('spk_id')} is not the baked {want}: run `recipe.py bake`")
     c = r.cfg["convert"]
     r.run("convert", [r.py, SRC / "gguf_backend.py", "--convert", export_dir(r), "--key", c["key"], "--quant", c["quant"]])
-    rec = {"gguf_dir": str(gguf_dir(r)), "key": c["key"], "quant": c["quant"], "model_size": model_size(r)}
+    q8 = gguf_dir(r) / f"qwen-talker-{c['key']}-{c['quant']}.gguf"
+    made = [q8]
+    if c.get("q4_0", False):                    # the 4-bit talker: block linears from the q8_0 file, nothing else
+        if c["quant"] != "q8_0":
+            raise SystemExit(f"[convert].q4_0 = true needs quant = \"q8_0\" (the Q4_0 talker is made from it), "
+                             f"not {c['quant']!r}")
+        q4 = gguf_dir(r) / f"qwen-talker-{c['key']}-q4_0.gguf"
+        r.run("convert", [r.py, ROOT / "scripts" / "cp_requant.py", q8, q4, "--type", "q4_0", "--scope", "blocks"])
+        made.append(q4)
+    rec = {"gguf_dir": str(gguf_dir(r)), "key": c["key"], "quant": c["quant"], "q4_0": bool(c.get("q4_0")),
+           "model_size": model_size(r)}
     if not r.dry:
-        talkers = sorted(gguf_dir(r).glob("qwen-talker-*.gguf"))
-        rec["talker"] = {t.name: hashlib.md5(t.read_bytes()).hexdigest() for t in talkers}
+        files = made + sorted(gguf_dir(r).glob("qwen-tokenizer-*.gguf"))
+        sums = {f.name: sha256(f) for f in files}
+        (gguf_dir(r) / "SHA256SUMS").write_text("".join(f"{h}  {n}\n" for n, h in sums.items()), encoding="utf-8")
+        rec["sha256"] = sums
+        rec["talker"] = {t.name: hashlib.md5(t.read_bytes()).hexdigest() for t in made}   # md5: as v0.0.5 was quoted
     r.record("convert", rec)
 
 
@@ -659,6 +687,202 @@ def stage_score(r: Recipe) -> None:
     r.record("score", {"summary": str(out / "summary.json"), "phase": s["phase"], "scorer": s["scorer"] or None})
 
 
+# ---------------------------------------------------------------------------------------------------- profiles
+# A profile is a [profile.NAME] table in the config. Its tables are laid over the config's own, key by key, so a profile
+# names only what differs. Four of its tables are not configuration and are never laid over:
+#   pins      every input that changes the result, checked before and during a run (PIN_KEYS);
+#   release   sha256 per file the convert stage writes, as the profile's published release has them ("" = none yet);
+#   stages    one digest per stage's outputs (stage_digest), so verify can name the first stage that differs;
+#   published sha256 of the published files the requant check starts from and must reproduce.
+PROFILE_ONLY = ("pins", "release", "stages", "published")
+PIN_KEYS = ("base_model_revision", "datasets", "selection_sha256", "trainer_sha256", "runtime_pin")
+RECORD = "record"                               # a selection_sha256 value this build establishes rather than checks
+RUN_ORDER = ("check", "select", "cleanup", "sets", "train-lang", "train-spk", "bake", "convert", "verify")
+
+
+def merge(base: dict, over: dict) -> dict:
+    out = dict(base)
+    for k, v in over.items():
+        out[k] = merge(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
+    return out
+
+
+def load_profile(cfg: dict, name: str | None) -> tuple[dict, dict]:
+    """The config with [profile.NAME] laid over it, and the profile's own table ({} without a profile)."""
+    if name is None:
+        return cfg, {}
+    profiles = cfg.get("profile", {})
+    if name not in profiles:
+        raise SystemExit(f"no [profile.{name}] in the config; profiles: {', '.join(profiles) or 'none'}")
+    prof = profiles[name]
+    return merge(cfg, {k: v for k, v in prof.items() if k not in PROFILE_ONLY}), prof
+
+
+def runtime_pin() -> str:
+    m = re.search(r'UPSTREAM_PIN="\$\{QWEN_TTS_CPP_PIN:-([0-9a-f]{40})\}"',
+                  (ROOT / "scripts" / "build_gguf_runtime.sh").read_text(encoding="utf-8"))
+    return m.group(1) if m else ""
+
+
+def base_revision(base: Path) -> str | None:
+    """The commit `hf download --local-dir` recorded for the base, or None when the directory does not say."""
+    meta = Path(base) / ".cache" / "huggingface" / "download"
+    revs = {f.read_text(encoding="utf-8").split("\n", 1)[0].strip() for f in meta.rglob("*.metadata")} if meta.is_dir() else set()
+    return revs.pop() if len(revs) == 1 else None
+
+
+def check_pins(r: Recipe) -> list[str]:
+    """Refuse a profile with an unpinned input, by name; then check every pin that can be checked before training.
+    Returns what could not be checked yet, for the run to print."""
+    pins = r.prof.get("pins", {})
+    missing = [k for k in PIN_KEYS if not pins.get(k)]
+    sel = pins.get("selection_sha256", {})
+    if isinstance(sel, dict):
+        missing += [f"selection_sha256.{w}" for w in SETS if not sel.get(w)]
+    if "seed" not in r.cfg["train"]:
+        missing.append("[train].seed")
+    if missing:
+        raise SystemExit(f"[profile.{r.profile}] leaves inputs unpinned: {', '.join(missing)}. A build that does not "
+                         "pin them cannot be compared with a release")
+    later = []
+    if pins["trainer_sha256"] != sha256(TRAINER):
+        raise SystemExit(f"pins.trainer_sha256 is {pins['trainer_sha256']}, but {TRAINER.relative_to(ROOT)} is "
+                         f"{sha256(TRAINER)}: this checkout trains with another trainer")
+    if pins["runtime_pin"] != runtime_pin():
+        raise SystemExit(f"pins.runtime_pin is {pins['runtime_pin']}, but scripts/build_gguf_runtime.sh builds "
+                         f"{runtime_pin() or 'an unreadable pin'}")
+    base = r.paths.get("base_model")
+    got = base_revision(Path(base)) if base else None
+    if got is None:
+        later.append(f"base_model_revision {pins['base_model_revision']}: {base or '[paths].base_model'} does not "
+                     "record its commit (fetch it with `hf download --revision <pin> --local-dir`)")
+    elif got != pins["base_model_revision"]:
+        raise SystemExit(f"pins.base_model_revision is {pins['base_model_revision']}, but {base} is {got}")
+    later += [f"selection_sha256.{w}: {'recorded by this build' if v == RECORD else 'checked after select'}"
+              for w, v in sel.items()]
+    return later
+
+
+def check_selection(r: Recipe) -> None:
+    """After select: each set's transcripts against its pinned sha256 (a pin of "record" is established, not checked)."""
+    sel = r.prof.get("pins", {}).get("selection_sha256", {})
+    got = json.loads((r.work / "records" / "select.json").read_text(encoding="utf-8"))["sets"]
+    bad = [f"{w}: pinned {v}, selected {got[w]['transcripts_sha256']}" for w, v in sel.items()
+           if v != RECORD and got[w]["transcripts_sha256"] != v]
+    if bad:
+        raise SystemExit("the selection is not the pinned one, so the build cannot match the release: " + "; ".join(bad))
+
+
+def stage_digest(stage: str, rec: dict) -> str | None:
+    """One sha256 over what a stage made, from its record; None for stages whose output is not a file of the build
+    (cleanup's store layers are read through the sets that sets writes from them)."""
+    out = {"select": lambda: {w: x["transcripts_sha256"] for w, x in rec["sets"].items()},
+           "sets": lambda: {n: x["sha256"] for n, x in rec["train"].items()},
+           "train-lang": lambda: rec["weights_sha256"], "train-spk": lambda: rec["weights_sha256"],
+           "bake": lambda: rec["weights_sha256"], "convert": lambda: rec["sha256"]}.get(stage)
+    if out is None:
+        return None
+    return hashlib.sha256(json.dumps(out(), sort_keys=True).encode()).hexdigest()
+
+
+def done(r: Recipe, stage: str) -> bool:
+    """A stage is finished when its record exists and was written by this profile."""
+    p = r.work / "records" / f"{stage}.json"
+    return p.is_file() and json.loads(p.read_text(encoding="utf-8")).get("profile") == r.profile
+
+
+def stage_verify(r: Recipe) -> None:
+    """The build's SHA256SUMS against [profile.NAME.release], file by file; on a mismatch, the first stage whose
+    recorded digest differs from [profile.NAME.stages]."""
+    release, stages = r.prof.get("release", {}), r.prof.get("stages", {})
+    if r.dry:
+        print(f"would compare {gguf_dir(r) / 'SHA256SUMS'} with [profile.{r.profile}.release]: "
+              + (", ".join(f"{n} {h or '(not recorded)'}" for n, h in release.items()) or "nothing recorded"))
+        return
+    sums = gguf_dir(r) / "SHA256SUMS"
+    if not sums.is_file():
+        raise SystemExit(f"{sums} is missing: run `recipe.py convert --profile {r.profile}`")
+    made = dict(reversed(line.split(None, 1)) for line in sums.read_text(encoding="utf-8").splitlines() if line.strip())
+    rows, ok = [], True
+    for name, want in release.items():
+        got = made.get(name)
+        state = "not recorded" if not want else ("match" if got == want else ("missing" if got is None else "MISMATCH"))
+        ok &= state in ("match", "not recorded")
+        rows.append({"file": name, "state": state, "made": got, "release": want or None})
+        print(f"  {state:12s} {name}  {got or '-'}")
+    unlisted = sorted(set(made) - set(release))
+    for name in unlisted:
+        print(f"  {'unlisted':12s} {name}  {made[name]}  (no release hash in the profile)")
+    first = None
+    if not ok:
+        for stage in RUN_ORDER:
+            rec_p = r.work / "records" / f"{stage}.json"
+            want = stages.get(stage)
+            if not want or not rec_p.is_file():
+                continue
+            got = stage_digest(stage, json.loads(rec_p.read_text(encoding="utf-8")))
+            if got and got != want:
+                first = stage
+                print(f"first stage that differs from the release build: {stage} (digest {got}, release {want})")
+                break
+        if first is None:
+            print("no recorded stage digest differs, so the difference cannot be placed earlier than convert")
+    digests = {s: stage_digest(s, json.loads((r.work / "records" / f"{s}.json").read_text(encoding="utf-8")))
+               for s in RUN_ORDER if (r.work / "records" / f"{s}.json").is_file() and s != "verify"}
+    r.record("verify", {"files": rows, "unlisted": unlisted, "matches_release": ok and not any(
+        x["state"] == "not recorded" for x in rows) and bool(rows), "first_differing_stage": first,
+        "stage_digests": {k: v for k, v in digests.items() if v}})
+    if not ok:
+        raise SystemExit("verify: the build does not match the profile's release (above)")
+
+
+def stage_requant_check(r: Recipe, q8: Path | None) -> None:
+    """The Q4_0 talker rebuilt from the published q8_0 file alone, and compared with the published Q4_0's sha256."""
+    pub = r.prof.get("published", {})
+    if not pub.get("q8_0") or not pub.get("q4_0"):
+        raise SystemExit(f"[profile.{r.profile}.published] names no q8_0 and q4_0 sha256 to check against")
+    if q8 is None:
+        raise SystemExit("requant-check needs --q8 FILE: the published q8_0 talker")
+    out = r.work / "requant-check" / "talker-q4_0.gguf"
+    if not r.dry:
+        if sha256(q8) != pub["q8_0"]:
+            raise SystemExit(f"{q8} is not the published q8_0 talker (sha256 {sha256(q8)}, published {pub['q8_0']})")
+        out.parent.mkdir(parents=True, exist_ok=True)
+    r.run("requant-check", [r.py, ROOT / "scripts" / "cp_requant.py", q8, out, "--type", "q4_0", "--scope", "blocks"])
+    if r.dry:
+        return
+    got = sha256(out)
+    r.record("requant-check", {"q8_0": str(q8), "q4_0_sha256": got, "published_q4_0": pub["q4_0"],
+                               "matches": got == pub["q4_0"]})
+    out.unlink()
+    if got != pub["q4_0"]:
+        raise SystemExit(f"requant-check: Q4_0 from the published q8_0 is {got}, the published Q4_0 is {pub['q4_0']}")
+    print(f"requant-check: match, {got}")
+
+
+def run_all(r: Recipe) -> None:
+    """Every stage in RUN_ORDER, skipping those this profile already finished; stops at the first that fails, naming
+    its log."""
+    if not r.profile:
+        raise SystemExit("run needs --profile NAME (the profiles: [profile.*] in the config)")
+    print(f"profile {r.profile}: pins")
+    for note in check_pins(r):
+        print(f"  NOTE {note}")
+    for stage in RUN_ORDER:
+        if stage != "check" and not r.dry and done(r, stage):
+            print(f"=== {stage}: finished already ({r.work / 'records' / (stage + '.json')}); skipped")
+            continue
+        print(f"=== {stage}", flush=True)
+        try:
+            STAGES[stage](r)
+            if stage == "select" and not r.dry:
+                check_selection(r)
+        except SystemExit as e:
+            log = r.work / "logs" / f"{stage}.log"
+            raise SystemExit(f"run stopped at {stage}: {e} (log {log})")
+    print(f"profile {r.profile}: every stage finished" + (" (dry run)" if r.dry else ""))
+
+
 # ---------------------------------------------------------------------------------------------------- check, status
 def stage_check(r: Recipe) -> None:
     print("paths (recipe.toml [paths], ${VAR} from the environment):")
@@ -699,23 +923,32 @@ def stage_status(r: Recipe) -> None:
 STAGES = {"check": stage_check, "select": stage_select, "cleanup": stage_cleanup, "sets": stage_sets,
           "train-lang": stage_train_lang, "train-spk": stage_train_spk, "bake": stage_bake, "convert": stage_convert,
           "render": stage_render, "gate": stage_gate, "card": stage_card, "pages": stage_pages, "status": stage_status,
-          "score": stage_score}
+          "score": stage_score, "verify": stage_verify}
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(prog="recipe.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("stage", choices=list(STAGES), help="the stage to run")
+    ap.add_argument("stage", choices=[*STAGES, "run", "requant-check"], help="the stage to run")
     ap.add_argument("--dry-run", action="store_true", help="print what the stage would run, and run nothing")
     ap.add_argument("--config", type=Path, default=ROOT / "recipe.toml")
+    ap.add_argument("--profile", help="lay [profile.NAME] over the config (required by run, verify, requant-check)")
+    ap.add_argument("--q8", type=Path, help="requant-check: the published q8_0 talker")
     a = ap.parse_args()
     try:
         sys.stdout.reconfigure(encoding="utf-8")
     except (AttributeError, OSError):
         pass
-    r = Recipe(a.config, a.dry_run)
+    r = Recipe(a.config, a.dry_run, a.profile)
     if a.dry_run:
         print(f"[dry run] {a.stage}: nothing is executed or written")
-    STAGES[a.stage](r)
+    if a.stage in ("verify", "requant-check") and not a.profile:
+        raise SystemExit(f"{a.stage} needs --profile NAME")
+    if a.stage == "run":
+        run_all(r)
+    elif a.stage == "requant-check":
+        stage_requant_check(r, a.q8)
+    else:
+        STAGES[a.stage](r)
     return 0
 
 
