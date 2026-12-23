@@ -4,6 +4,7 @@ refuses. Needs torch and safetensors, no GPU and no model files.
     python scripts/test_apply_adapter.py
 """
 import contextlib
+import hashlib
 import io
 import json
 import sys
@@ -37,8 +38,8 @@ class ApplyAdapterTests(unittest.TestCase):
         save_file({TABLE: rnd(8, 4).bfloat16(), LORA: rnd(4, 4).bfloat16(), OTHER: rnd(4).bfloat16(),
                    ENCODER: rnd(3).bfloat16()}, str(self.base / "model.safetensors"))
         (self.base / "config.json").write_text(json.dumps(
-            {"tts_model_size": "1b7", "tts_model_type": "base", "talker_config": {"spk_id": {}, "hidden_size": 4}}),
-            encoding="utf-8")
+            {"tts_model_size": "1b7", "tts_model_type": "base", "talker_config": {"spk_id": {}, "hidden_size": 4,
+             "codec_language_id": {"chinese": 1, "english": 2}}}), encoding="utf-8")
         self.pkg.mkdir()
         stem = "base_model.model." + LORA[:-len(".weight")]
         self.A, self.B = rnd(2, 4), rnd(4, 2)
@@ -180,6 +181,136 @@ class ApplyAdapterTests(unittest.TestCase):
             rc, said = self.run_script("--out", self.dir / "voice", "--voice-only")
         self.assertEqual(rc, 1, said)
         self.assertIn("is NOT the base", said)
+
+    # ------------------------------------------------------------------ a package that trained a language's row
+    NAMES = {"chinese": 1, "english": 2, "yue": 1, "cmn": 3}
+
+    def merged(self) -> tuple[dict, dict]:
+        """The checkpoint such a package came from: the normal build, with row 1 trained and row 3 the base's row 1."""
+        base, out = self.weights(self.base), self.build("before-languages")
+        w, cfg = self.weights(out), json.loads((out / "config.json").read_text(encoding="utf-8"))
+        w[TABLE][3], w[TABLE][1] = base[TABLE][1], torch.tensor([0.5, -0.25, 1.5, 2.0])
+        cfg["talker_config"]["codec_language_id"] = dict(self.NAMES)
+        return w, cfg
+
+    def say_names(self, names) -> None:
+        f = self.pkg / "adapter_config.json"
+        cfg = json.loads(f.read_text(encoding="utf-8"))
+        cfg["_target_config"]["talker_config.codec_language_id"] = names
+        f.write_text(json.dumps(cfg), encoding="utf-8")
+
+    def write_file(self, rows, names=None, rel="lora_adapter/language_rows.safetensors") -> None:
+        """The rows as the trainer saves them beside its adapter."""
+        (self.pkg / rel).parent.mkdir(exist_ok=True)
+        save_file({f"{TABLE}.{r}": v.clone() for r, v in rows.items()}, str(self.pkg / rel),
+                  metadata={"codec_language_id": json.dumps(self.NAMES if names is None else names)})
+
+    def write_extra(self, rows) -> None:
+        """The rows among the voices', as a package recovered from the merged model has them."""
+        rows = {5: self.rows[0], 6: self.rows[1], **rows}
+        save_file({f"{TABLE}::rows": torch.tensor(sorted(rows), dtype=torch.int32),
+                   f"{TABLE}::values": torch.stack([rows[r].float() for r in sorted(rows)])},
+                  str(self.pkg / "extra_tensors.safetensors"))
+
+    def packages(self, rows):
+        """Every way a package can hold the rows, one after the other: (what, the files it takes them from)."""
+        extra = (self.pkg / "extra_tensors.safetensors").read_bytes()
+        cfg = (self.pkg / "adapter_config.json").read_bytes()
+        for what, rel, names in (("beside the adapter", "lora_adapter/language_rows.safetensors", False),
+                                 ("at the top", "language_rows.safetensors", False),
+                                 ("beside the adapter, named twice", "lora_adapter/language_rows.safetensors", True)):
+            self.write_file(rows, rel=rel)
+            if names:
+                self.say_names(self.NAMES)
+            yield what, [rel]
+            (self.pkg / rel).unlink()
+        self.write_extra(rows)
+        yield "among the voices' rows", []
+        (self.pkg / "extra_tensors.safetensors").write_bytes(extra)
+        (self.pkg / "adapter_config.json").write_bytes(cfg)
+
+    def test_language_rows_and_names_give_the_merged_checkpoint(self):
+        want, cfg = self.merged()
+        row = lambda r: hashlib.sha256(want[TABLE][r].view(torch.int16).numpy().tobytes()).hexdigest()  # noqa: E731
+        for i, (what, files) in enumerate(self.packages({1: want[TABLE][1], 3: want[TABLE][3]})):
+            with self.subTest(what):
+                out = self.build(f"lang{i}")
+                got = self.weights(out)
+                self.assertEqual(got.keys(), want.keys())
+                for k in want:
+                    self.assertEqual(got[k].dtype, want[k].dtype, k)
+                    self.assertTrue(torch.equal(got[k], want[k]), k)
+                self.assertEqual(json.loads((out / "config.json").read_text(encoding="utf-8")), cfg)
+                record = json.loads((out / "language_rows.json").read_text(encoding="utf-8"))
+                self.assertEqual(record["rows"], {"1": {"names": ["chinese", "yue"], "sha256": row(1)},
+                                                  "3": {"names": ["cmn"], "sha256": row(3)}})
+                self.assertEqual(record["package_files_sha256"],
+                                 {f: hashlib.sha256((self.pkg / f).read_bytes()).hexdigest() for f in files})
+
+    def test_the_trainable_build_keeps_the_languages(self):
+        want, _ = self.merged()
+        self.write_file({1: want[TABLE][1], 3: want[TABLE][3]})
+        out = self.build("trainable", "--trainable")
+        cfg = json.loads((out / "config.json").read_text(encoding="utf-8"))
+        self.assertEqual((cfg["tts_model_type"], cfg["talker_config"]["codec_language_id"]), ("base", self.NAMES))
+        self.assertTrue(torch.equal(self.weights(out)[TABLE], want[TABLE]))
+        self.assertIn(ENCODER, self.weights(out))
+
+    def test_a_package_without_language_rows_says_nothing_about_them(self):
+        out = self.build("full")
+        self.assertFalse((out / "language_rows.json").exists())
+        self.assertEqual(json.loads((out / "config.json").read_text(encoding="utf-8"))["talker_config"]
+                         ["codec_language_id"], {"chinese": 1, "english": 2})
+
+    def test_language_rows_that_do_not_add_up_are_refused_by_name(self):
+        want, _ = self.merged()
+        both = {1: want[TABLE][1], 3: want[TABLE][3]}
+        extra, cfg = [(self.pkg / n).read_bytes() for n in ("extra_tensors.safetensors", "adapter_config.json")]
+        only = lambda r: {r: both[r]}  # noqa: E731
+        wrong_key = lambda: save_file({OTHER: both[1]}, str(self.pkg / "language_rows.safetensors"))  # noqa: E731
+        plants = {
+            "the file left out": (lambda: self.say_names(self.NAMES), ["'cmn' is row 3", "'yue' is row 1"]),
+            "a row left out of the file": (lambda: self.write_file(only(1)), ["'cmn' is row 3, and the package does not"]),
+            "an alias of a row that is not there": (lambda: self.write_file(only(3)), ["'yue' is row 1, and the package"]),
+            "a row left out of the voices' file": (lambda: (self.write_extra(only(1)), self.say_names(self.NAMES)),
+                                                   ["'cmn' is row 3"]),
+            "a row no name reaches": (lambda: self.write_file(both, {"yue": 1}), ["row 3 is carried and no language"]),
+            "two rows for one name": (lambda: (self.write_file(both), self.say_names({**self.NAMES, "cmn": 1})),
+                                      ["'cmn' is row 1 and, in lora_adapter/language_rows.safetensors, row 3"]),
+            "two values for one row": (lambda: (self.write_file(both), self.write_extra({1: both[3]})),
+                                       ["row 1 has two different values, the second in extra_tensors"]),
+            "another tensor in the file": (wrong_key, [f"{OTHER} is not a row of"]),
+        }
+        for what, (plant, says) in plants.items():
+            with self.subTest(plant=what):
+                plant()
+                for args in ((), ("--trainable",)):
+                    rc, said = self.run_script("--out", self.dir / "x", *args)
+                    self.assertEqual(rc, 1, said)
+                    self.assertIn("refusing to build", said)
+                    for x in says:
+                        self.assertIn(x, said)
+                    self.assertFalse((self.dir / "x").exists())
+            for rel in aa.LANGUAGE_FILES:
+                (self.pkg / rel).unlink(missing_ok=True)
+            (self.pkg / "extra_tensors.safetensors").write_bytes(extra)
+            (self.pkg / "adapter_config.json").write_bytes(cfg)
+
+    def test_voice_only_leaves_the_languages_out(self):
+        """The untouched base keeps its own languages, however the package holds the trained ones."""
+        want, _ = self.merged()
+        plain = self.build("voice", "--voice-only")
+        for i, (what, _) in enumerate(self.packages({1: want[TABLE][1], 3: want[TABLE][3]})):
+            with self.subTest(what):
+                out = self.build(f"voice{i}", "--voice-only")
+                for name in ("model.safetensors", "config.json"):
+                    self.assertEqual((out / name).read_bytes(), (plain / name).read_bytes(), name)
+                self.assertFalse((out / "language_rows.json").exists())
+                self.assertEqual(self.check(out)[0], 0)
+                rc, said = self.check(self.build(f"full{i}"))
+                self.assertEqual(rc, 1, said)
+                self.assertIn(f"{TABLE}: 2 other row(s) differ from the base, first [1, 3]", said)
+                self.assertIn("talker_config.codec_language_id", said)
 
 
 if __name__ == "__main__":
