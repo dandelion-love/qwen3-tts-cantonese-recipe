@@ -17,6 +17,27 @@ The renderer names a language with one row of the codec table in the prompt. v0.
 - **Cost.** Every Cantonese row still trains once, so an epoch grows by 1 / (1 - `replay_share`): a language phase of 7.0 h on a 12 GB RTX 3080 Ti becomes about 8.2 h at 0.15, for replay clips of the same length. Memory follows the longest clip, which is 14.8 s in v0.0.5's Cantonese set: keep replay clips under it.
 - **Resuming** (`--resume_from`) restores the mixed order and refuses other data or another plan.
 
+## Giving a finished model one language back
+
+A model already trained on one language can get another back without touching what it does, by training that language's row alone. `trainer/train_language_rows.py` freezes every weight, copies `chinese` from the model (or from `--copy_from`) to the unused row 2087, and trains those 2,048 numbers on clips of the language:
+
+```bash
+echo '{"names": {"cmn": 2087, "mandarin": 2087}, "copy": {"cmn": "chinese"}, "train": ["cmn"]}' > plan.json
+python trainer/train_language_rows.py train --start MODEL --language_plan plan.json --speaker hk_voice_343 \
+    --train_jsonl train.jsonl --dev_jsonl dev.jsonl --out RUN --seed 1          # the same command again resumes
+python trainer/train_language_rows.py export --start MODEL --run RUN --step 200 --out MODEL2
+```
+
+- **The clips** are the public base's own Mandarin in the same voice, in the trainer's row format with `"language": "cmn"`. The base has not forgotten it, and its speech keeps the voice out of the question. Check each clip by reading it back and by which Chinese is spoken in it.
+- **Everything else stays as it was.** The export copies the model file, writes the row, and compares the two files byte for byte. A difference anywhere else removes the export. So Cantonese and the other languages need no new test of quality, only a check that the converted file still gives the same samples.
+- **`language_rows.safetensors`** in the export is what the adapter package needs to carry the row.
+- **Settings.** 300 steps of 8 clips at a learning rate of 3e-3, no weight decay, a checkpoint every 100 steps. In a try on the full-size v0.0.5 on a CPU (14 training clips, 8 others to measure, 15 steps of 4), the loss on the others began at 1.32. The base itself scores 0.92 on them. It reached 0.96 at a rate of 1e-3, 0.93 at 3e-3 and 0.90 at 1e-2, where the row had turned 64 degrees from its start.
+- **How many clips.** The gradients of single clips agreed closely in that try: about 30 clips give the first direction to within a tenth. A few hundred leave room for the later, smaller steps.
+- **The row's length** is held to the longest language row the model has (`--max_row_norm`), because the model has never read a longer one.
+- **What the loss cannot say.** A low loss does not show that the model speaks Mandarin, or that it stops. Render each checkpoint, check which Chinese is spoken, and read it back. **No model has been released this way, and no row trained this way has been listened to.**
+
+`python trainer/test_train_language_rows.py` checks it on a tiny random model.
+
 ## Which runs take a plan
 
 - **Every way to start a training.** `recipe.py train-lang`, `train-spk` and `run --profile` read the same table and pass the same plan. The speaker phase is refused if its plan is not the language phase's. `recipe.py check`, the first stage of a run, checks the plan and the replay rows against the base before the data stages start.
