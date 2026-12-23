@@ -18,6 +18,7 @@ import importlib.util
 import io
 import json
 import os
+import random
 import shutil
 import subprocess
 import sys
@@ -76,6 +77,7 @@ class Work(unittest.TestCase):
         cls.dir = Path(cls._tmp.name)
         cls.base = tl.tiny_checkpoint(cls.dir / "base")
         cls.start = finished_model(cls.base, cls.dir / "start")
+        cls.lengths = load_file(cls.start / "model.safetensors")[TABLE][sorted(tl.BASE_LANGUAGES.values())].float().norm(dim=1)
         cls.plan = cls.dir / "plan.json"
         cls.plan.write_text(json.dumps(PLAN))
         cls.train_set = tl.write_jsonl(cls.dir / "train.jsonl", data_rows(11, 0))
@@ -98,10 +100,11 @@ class Work(unittest.TestCase):
 
     @classmethod
     def go(cls, out, *extra, **changed) -> str:
+        """`changed`: options of the command; None leaves one out."""
         args = {"start": cls.start, "language_plan": cls.plan, "speaker": "voice_a", "train_jsonl": cls.train_set,
                 "dev_jsonl": cls.dev_set, "out": out, "steps": 8, "batch_size": 2, "accumulate": 2, "lr": 0.02,
                 "warmup": 2, "checkpoint_every": 2, "seed": 1, **changed}
-        return cls.call("train", *[x for k, v in args.items() for x in (f"--{k}", v)], *extra)
+        return cls.call("train", *[x for k, v in args.items() if v is not None for x in (f"--{k}", v)], *extra)
 
     @classmethod
     def ship(cls, run, step, out, start=None) -> str:
@@ -114,6 +117,14 @@ class Work(unittest.TestCase):
 
     def log(self, run, kind="step") -> list:
         return [e for e in map(json.loads, (run / R.LOG).read_text().splitlines()) if e["kind"] == kind]
+
+    def step(self, run, n) -> dict:
+        return R.read_step(R.step_dir(run, n), R.read_json(run / R.RUN_JSON)["fingerprint"])
+
+    def same_steps(self, a, b, steps):
+        for n in steps:
+            for f in (R.STATE_FILE, R.STATE_JSON):
+                self.assertEqual((R.step_dir(a, n) / f).read_bytes(), (R.step_dir(b, n) / f).read_bytes(), (n, f))
 
 
 class Training(Work):
@@ -167,6 +178,50 @@ class Training(Work):
         self.assertEqual(rendered(speaker="voice_a", language="chinese"), [5], "PLANT: another language's row")
         self.assertEqual(rendered(speaker="voice_b", language="cmn"), [7], "PLANT: another voice")
 
+    def test_the_whole_input_is_the_main_trainers(self):
+        """What the talker reads, audio frames and all their codebooks included, against the main trainer's train() on the same
+        rows. Only the voice slot may differ: it holds the clip's own voice there and a baked one here."""
+        rows = tl.make_rows(self.dir, ["cmn"] * 3)
+        with contextlib.redirect_stdout(io.StringIO()):
+            _, seen = tl.trainer(self.dir / "main", self.base, tl.write_jsonl(self.dir / "main.jsonl", rows),
+                                 "--gradient_accumulation_steps", len(rows), plan=PLAN)
+        self.assertEqual(len(seen), len(rows))
+        with mock.patch.object(M, "Qwen3TTSTokenizer", tl.StubTokenizer):
+            model, processor = R.loaded(self.base, "cpu")
+        table = model.talker.model.codec_embedding
+        with torch.no_grad():
+            lg.attach_rows(table, [2087]).copy_(table.weight[2055][None].float())
+        data = R.RowDataset(rows, processor, model.config, languages=R.plan_for(self.plan, self.base))
+
+        def differ(rows_read) -> list:
+            """Per row, the positions where it is unlike the main trainer's input that is nearest to it."""
+            batch = data.collate_fn(rows_read)
+            ours, long = R.embeddings(model, batch, VOICES["voice_a"]), batch["attention_mask"].sum(1).tolist()
+            return [min(((x[0] != o[:n - 1]).any(1).nonzero().flatten().tolist() for x in seen if x.size(1) == n - 1), key=len)
+                    for o, n in zip(ours, long)]
+
+        clips = [data[i] for i in range(3)]
+        self.assertEqual(differ(clips), [[7]] * 3)
+        clips[1] = {**clips[1], "audio_codes": clips[1]["audio_codes"].clone()}
+        clips[1]["audio_codes"][2, 15] += 1
+        got = differ(clips)
+        self.assertEqual((got[0], got[2], len(got[1])), ([7], [7], 2), "PLANT: one code of the last codebook")
+
+    def test_the_voice_that_is_asked_for(self):
+        """train() hands the talker the row of --speaker's voice, for both voices."""
+        real, trained = R.embeddings, []
+        for voice, row in VOICES.items():
+            read = set()
+
+            def seen(model, batch, speaker):
+                read.add(speaker)
+                return real(model, batch, speaker)
+            with mock.patch.object(R, "embeddings", seen):
+                self.go(self.dir / voice, steps=1, warmup=1, speaker=voice)
+            self.assertEqual(read, {row})
+            trained.append(self.step(self.dir / voice, 1)["rows"])
+        self.assertFalse(torch.equal(*trained))
+
     def test_a_split_batch_is_the_same_step(self):
         whole = self.dir / "whole"
         self.go(whole, batch_size=4, accumulate=1, steps=2, warmup=1)
@@ -189,15 +244,67 @@ class Training(Work):
         self.assertEqual((len(params), tuple(params[0].shape), k["weight_decay"]), (1, (1, tl.D), 0.0))
 
     def test_the_bound(self):
-        """A huge learning rate: held to the longest named row; without the bound it runs away."""
-        longest = load_file(self.start / "model.safetensors")[TABLE][sorted(tl.BASE_LANGUAGES.values())].float().norm(dim=1).max()
+        """A huge learning rate: held to the longest named row, and no shorter; without the bound it runs away."""
+        longest = float(self.lengths.max())
+        self.assertGreater(longest, float(self.lengths.min()) + 0.05, "the check could not tell the two apart")
         self.go(self.dir / "held", lr=1.0)
-        self.go(self.dir / "free", lr=1.0, max_row_norm=0)
-        held, free = self.log(self.dir / "held"), self.log(self.dir / "free")
-        self.assertLessEqual(max(e["norm"] for e in held), float(longest) * 1.0001)
+        self.go(self.dir / "free", lr=1.0, max_row_norm="inf")
+        self.go(self.dir / "short", lr=1.0, max_row_norm=0.5)
+        held, free, short = (self.log(self.dir / d) for d in ("held", "free", "short"))
+        self.assertLessEqual(max(e["norm"] for e in held), longest * 1.0001)
+        self.assertAlmostEqual(held[-1]["norm"], longest, places=4)
+        self.assertAlmostEqual(R.read_json(self.dir / "held" / R.DONE)["longest_row"], longest, places=5)
+        self.assertAlmostEqual(short[-1]["norm"], 0.5, places=4)
         self.assertTrue(any(e["bounded"] for e in held))
-        self.assertGreater(free[-1]["norm"], 2 * float(longest))
+        self.assertGreater(free[-1]["norm"], 2 * longest)
         self.assertFalse(any(e["bounded"] for e in free))
+        # Runs from before inf was a choice said 0 for it, and their folders go on.
+        self.assertEqual(R.read_json(self.dir / "free" / R.RUN_JSON)["settings"]["max_row_norm"], 0.0)
+
+    def test_the_learning_rate_of_every_step(self):
+        want = [0.01, 0.02, 0.02, 0.02 * 5 / 6, 0.02 * 4 / 6, 0.02 * 3 / 6, 0.02 * 2 / 6, 0.02 / 6]     # and then 0
+        np.testing.assert_allclose([e["lr"] for e in self.log(self.run_a)], want)
+
+    def first_gradient(self, name, **asked) -> tuple:
+        """(what step 1 gave the optimizer, its length before it was clipped). After one step exp_avg is a tenth of it."""
+        self.go(self.dir / name, steps=1, warmup=1, **asked)
+        return self.step(self.dir / name, 1)["exp_avg"] / 0.1, self.log(self.dir / name)[0]["grad"]
+
+    def test_the_gradient_is_clipped_and_the_code_predictor_weighed(self):
+        """Weights this large because the code predictor hardly reaches the row in a random model."""
+        (none, a), (some, b), (twice, c) = (self.first_gradient(f"w{w}", sub_talker_weight=w) for w in (0, 100, 200))
+        self.assertLess(max(a, b, c), 1, "this part needs gradients that are not clipped")
+        for got, long in ((none, a), (some, b), (twice, c)):
+            self.assertAlmostEqual(float(got.norm()), long, places=5)
+        added = float((twice - none).norm())
+        self.assertGreater(added, 1e-2)
+        self.assertLess(float((2 * (some - none) - (twice - none)).norm()), 0.05 * added)
+        big, long = self.first_gradient("w100000", sub_talker_weight=1e5)
+        self.assertGreater(long, 2)
+        self.assertAlmostEqual(float(big.norm()), 1, places=4)
+
+    def test_a_loss_or_a_gradient_that_is_not_a_number_stops_the_run(self):
+        real = R.losses
+
+        def loss(*a):
+            got = real(*a)
+            return {**got, "talker": got["talker"] * float("nan")} if torch.is_grad_enabled() else got
+
+        def loss_alone(*a):                                         # its gradient is as it should be
+            got = real(*a)
+            return {**got, "talker": got["talker"] + float("nan")} if torch.is_grad_enabled() else got
+
+        def gradient(*a):
+            got = real(*a)
+            if torch.is_grad_enabled():
+                got["talker"].register_hook(lambda g: g * float("nan"))
+            return got
+
+        for fault in (loss, loss_alone, gradient):
+            out = self.dir / f"nan-{fault.__name__}"
+            with self.subTest(fault.__name__), mock.patch.object(R, "losses", fault):
+                self.refused("is not a number. Train with a lower --lr", self.go, out)
+                self.assertEqual((self.log(out), R.steps_saved(out)), ([], [0]))
 
     def test_the_code_predictor_loss_counts_when_asked(self):
         self.go(self.dir / "sub", steps=2, warmup=1, sub_talker_weight=0.3)
@@ -259,6 +366,42 @@ class Training(Work):
         self.assertAlmostEqual(said, want, places=5)
         for wrong in (first[-1][0] / first[-1][1], sum(v for v, *_ in first) / len(rows), sum(v for v, *_ in first) / sum(n for *_, n in first)):
             self.assertGreater(abs(wrong - want), 1e-2, "the check could not tell them apart")
+
+    def test_the_opening_is_always_measured(self):
+        """Without the options too, on the held-out clips and on training clips, and no step or random number changes for it."""
+        self.go(self.dir / "asked2", steps=1, warmup=1, opening_frames=2)
+        (said,), asked = self.log(self.run_a, "opening"), self.log(self.dir / "asked2", "dev")[0]
+        self.assertEqual({k: said[k] for k in ("step", "frames", "train_clips")}, {"step": 0, "frames": 2, "train_clips": 11})
+        self.assertEqual(said["dev"], asked["opening"])
+        self.assertIn("WARNING: the first 2 frames of the clips cost the starting row", self.said)      # a random model
+        langs = R.plan_for(self.plan, self.start)
+        with mock.patch.object(M, "Qwen3TTSTokenizer", tl.StubTokenizer):
+            model, processor = R.loaded(self.start, "cpu")
+        lg.attach_rows(model.talker.model.codec_embedding, [2087])
+        with torch.no_grad():
+            model.talker.model.codec_embedding.language_rows.copy_(R.starting_table(langs, self.start)[[2087]].float())
+            data = R.RowDataset([json.loads(x) for x in self.train_set.read_text().splitlines()], processor, model.config, languages=langs)
+            got = R.losses(model, data.collate_fn([data[i] for i in range(11)]), VOICES["voice_a"], False, 2)
+        self.assertAlmostEqual(said["train"], float(got["opening"]) / 22, delta=0.02)       # bf16: padding moves the last bits
+
+        drawn, real, save = [], R.losses, R.save_step
+        state = lambda: (torch.get_rng_state().numpy().tobytes(), random.getstate(), np.random.get_state()[1].tobytes())
+
+        def before(*a):
+            drawn.append(state())
+            return real(*a)
+
+        def after(run, step, *a):
+            drawn.append(state())
+            return save(run, step, *a)
+        with mock.patch.object(R, "losses", before), mock.patch.object(R, "save_step", after):
+            self.go(self.dir / "drawn")
+        self.assertEqual(len(set(drawn)), 1)
+        with mock.patch.object(R, "OPENING_SAMPLE", 1):
+            self.go(self.dir / "one")
+        self.assertEqual(self.log(self.dir / "one", "opening")[0]["train_clips"], 1)
+        for d in ("drawn", "one"):
+            self.same_steps(self.dir / d, self.run_a, (0, 2, 4, 6, 8))
 
     def test_a_run_from_before_the_opening_options_resumes(self):
         """Its settings are what a run is known by, so the options are not among them when they are off."""
@@ -326,6 +469,43 @@ class Draw(Work):
         self.assertNotEqual((R.step_dir(lost, 8) / R.STATE_FILE).read_bytes(),
                             (R.step_dir(self.run_a, 8) / R.STATE_FILE).read_bytes())
 
+    def test_a_stop_at_step_0_without_held_out_clips(self):
+        whole, real = self.dir / "no-dev", R.save_step
+        self.go(whole, dev_jsonl=None)
+        self.assertEqual((self.log(whole, "dev"), self.log(whole, "opening")[0].keys() & {"dev", "train"}), ([], {"train"}))
+
+        def dying(*a):
+            real(*a)
+            raise tl.Killed
+
+        for name in ("with its log", "without a log"):              # as this file leaves it, and as it was left before
+            out = self.dir / name
+            with self.subTest(name):
+                with mock.patch.object(R, "save_step", dying), self.assertRaises(tl.Killed):
+                    self.go(out, dev_jsonl=None)
+                self.assertEqual(R.steps_saved(out), [0])
+                if name == "without a log":
+                    (out / R.LOG).unlink()
+                self.assertIn("RESUMED at step 0", self.go(out, dev_jsonl=None))
+                self.same_steps(out, whole, (0, 2, 4, 6, 8))
+                self.assertEqual(self.log(out), self.log(whole))
+
+    def test_a_stop_before_run_json_is_there(self):
+        out, real = self.dir / "early", os.replace
+
+        def dying(src, dst):
+            if Path(dst).name == R.RUN_JSON:
+                raise tl.Killed
+            real(src, dst)
+
+        with mock.patch.object(os, "replace", dying), self.assertRaises(tl.Killed):
+            self.go(out)
+        self.assertEqual([p.name for p in out.iterdir()], [R.RUN_JSON + ".tmp"])
+        os.symlink(out, out / R.LINK_CHECK)                          # what a stop in the link check leaves
+        self.go(out)
+        self.same_steps(out, self.run_a, (0, 2, 4, 6, 8))
+        self.assertFalse(os.path.lexists(out / R.LINK_CHECK))
+
     def test_another_seed_is_another_run(self):
         self.go(self.dir / "seed2", seed=2)
         self.assertNotEqual((R.step_dir(self.dir / "seed2", 8) / R.STATE_FILE).read_bytes(),
@@ -333,17 +513,33 @@ class Draw(Work):
         self.refused("Different: seed", self.go, self.run_a, seed=2)
 
     def test_a_damaged_or_foreign_checkpoint_is_refused(self):
-        out = self.dir / "damaged"
-        shutil.copytree(self.run_a, out)
-        (out / R.DONE).unlink()
-        f = R.step_dir(out, 8) / R.STATE_FILE
-        b = bytearray(f.read_bytes())
-        b[-1] ^= 1
-        f.write_bytes(b)
-        self.refused("damaged", self.go, out)
-        s = R.read_json(R.step_dir(out, 8) / R.STATE_JSON) | {"fingerprint": "x"}
-        R.write_json(R.step_dir(out, 8) / R.STATE_JSON, s)
-        self.refused("another run", self.ship, out, 8, self.dir / "never")
+        """And what the refusal says to do makes it anew, the last step of a killed run or an earlier one of a finished run."""
+        def flip(folder):
+            b = bytearray((folder / R.STATE_FILE).read_bytes())
+            b[-1] ^= 1
+            (folder / R.STATE_FILE).write_bytes(b)
+
+        def foreign(folder):
+            R.write_json(folder / R.STATE_JSON, R.read_json(folder / R.STATE_JSON) | {"fingerprint": "x"})
+
+        for name, words, damage in (("flipped", "it is damaged", flip), ("foreign", "written by another run", foreign),
+                                    ("gone", "it is damaged", lambda d: (d / R.STATE_FILE).unlink()),
+                                    ("cut", "is not valid JSON", lambda d: (d / R.STATE_JSON).write_text('{"step": 8'))):
+            with self.subTest(name):
+                out = self.dir / name
+                shutil.copytree(self.run_a, out)
+                (out / R.DONE).unlink()
+                damage(R.step_dir(out, 8))
+                self.refused(words, self.go, out)
+                self.refused(f"Delete {R.step_dir(out, 8)} and give the same train command again", self.go, out)
+                shutil.rmtree(R.step_dir(out, 8))
+                self.assertIn("RESUMED at step 6", self.go(out))
+                damage(R.step_dir(out, 4))
+                self.refused(words, self.ship, out, 4, self.dir / "never")
+                self.assertIn("is finished", self.go(out))
+                shutil.rmtree(R.step_dir(out, 4))
+                self.assertIn("RESUMED at step 2", self.go(out))
+                self.same_steps(out, self.run_a, (0, 2, 4, 6, 8))
 
 
 class Refusals(Work):
@@ -388,16 +584,87 @@ class Refusals(Work):
         spaced = [{**rows[0], "text": rows[0]["text"].upper() + " !"}]
         self.refused("also trained on", self.go, out, dev_jsonl=tl.write_jsonl(self.dir / "dup.jsonl", spaced))
 
+    def test_input_is_checked_before_the_model_loads(self):
+        """Every refusal says what to do. Loading the model instead would be an AssertionError."""
+        d, out, rows = self.dir, self.dir / "checked", data_rows(4, 0)
+
+        def text(name, words) -> Path:
+            (d / name).write_text(words)
+            return d / name
+
+        def clips(change) -> Path:
+            r = json.loads(json.dumps(rows))
+            change(r[2])
+            return tl.write_jsonl(d / f"clips{len(list(d.glob('clips*.jsonl')))}.jsonl", r)
+
+        def model(name, change) -> Path:
+            shutil.copytree(self.start, d / name)
+            change(d / name)
+            return d / name
+
+        codes = lambda edit: clips(lambda r: r.update(audio_codes=edit(r["audio_codes"])))
+        form = 'A row is a JSON object with "text", "language" (such as "cmn") and "audio_codes"'
+        turn, scope = "Then write list(zip(*audio_codes))", "is not between 0 and 2047. Make the codes again"
+        whole = "Give the folder of a finished merged model"
+        file = text("a-file", "x")
+        for words, changed in (
+                ("no-plan.json: No such file or directory. A plan looks like", {"language_plan": d / "no-plan.json"}),
+                ("is not valid JSON", {"language_plan": text("broken.json", '{"names": ')}),
+                ("is not a plan", {"language_plan": text("list.json", '{"names": ["cmn"]}')}),
+                ("Give the folder of such a model", {"start": d / "nowhere"}),
+                ("Give the folder of such a model", {"copy_from": d / "nowhere"}),
+                (whole, {"start": model("no-config", lambda m: (m / "config.json").unlink())}),
+                (whole, {"start": model("bad-config", lambda m: (m / "config.json").write_text("{}"))}),
+                ("Build or download it again", {"start": model("cut-model", lambda m: os.truncate(m / "model.safetensors", 9999))}),
+                ("Give a UTF-8 file with one JSON row a line", {"train_jsonl": d / "no-clips.jsonl"}),
+                ("Give a UTF-8 file with one JSON row a line", {"dev_jsonl": d / "no-clips.jsonl"}),
+                ("line 2 is not valid JSON", {"train_jsonl": text("cut.jsonl", json.dumps(rows[0]) + '\n{"text": ')}),
+                ("(first: line 1) are not JSON objects", {"train_jsonl": text("numbers.jsonl", "[1]\n")}),
+                (form, {"train_jsonl": clips(lambda r: r.pop("audio_codes"))}),
+                ("1 of 4 rows (first: line 3) have no text", {"dev_jsonl": clips(lambda r: r.pop("text"))}),
+                ('Add "language": "cmn"', {"train_jsonl": clips(lambda r: r.pop("language"))}),
+                ("leave them out", {"train_jsonl": clips(lambda r: r.update(language="english"))}),
+                (turn, {"train_jsonl": codes(lambda c: list(zip(*c)))}),
+                (turn, {"train_jsonl": codes(lambda c: c[:1] + [c[1][:15]] + c[2:])}),
+                (turn, {"train_jsonl": codes(lambda c: [[0.5] * 16])}),
+                (turn, {"train_jsonl": codes(lambda c: c[0])}),
+                (scope, {"train_jsonl": codes(lambda c: c + [[0] * 15 + [2048]])}),
+                (scope, {"train_jsonl": codes(lambda c: c + [[-1] + [0] * 15])}),
+                ("is a file. Give a folder", {"out": file}),
+                ("Give another --out", {"out": file / "run"}),
+                ("give inf for no bound", {"max_row_norm": -1}),
+                ("give inf for no bound", {"max_row_norm": 0}),
+                ("give inf for no bound", {"max_row_norm": "nan"}),
+                ("Give one of ['voice_a', 'voice_b']", {"speaker": "nobody"}),
+                ("--warmup is between", {"warmup": 9}),
+                ("--lr is over 0", {"lr": 0})):
+            with self.subTest(words=words, changed=changed), \
+                    mock.patch.object(R, "loaded", side_effect=AssertionError("the model loads")):
+                self.refused(words, self.go, changed.get("out", out), **{k: v for k, v in changed.items() if k != "out"})
+        self.assertFalse(out.exists(), "a refusal leaves no folder")
+
     def test_the_rest(self):
         out = self.dir / "refused"
-        self.refused("not a baked voice", self.go, out, speaker="nobody")
-        self.refused("--warmup is between", self.go, out, warmup=9)
-        self.refused("--lr is over 0", self.go, out, lr=0)
         out.mkdir(exist_ok=True)
         (out / "note.txt").write_text("someone's file")
-        self.refused("is not empty", self.go, out)
+        self.refused("is not empty and holds no run.json. Give another --out", self.go, out)
         with mock.patch.dict(os.environ, {"QWEN_ALLOW_CPU_TRAIN": "0"}):
             self.refused("no GPU", self.go, self.dir / "cpu")
+
+    def test_a_disk_without_links(self):
+        """Said before the training, and before an export copies the model. A run that has begun goes on."""
+        no_links = mock.patch.object(os, "symlink", side_effect=OSError(1, "Operation not permitted"))
+        words = "Operation not permitted), and an export links to"
+        with no_links, mock.patch.object(R, "loaded", side_effect=AssertionError("the model loads")):
+            self.refused(words, self.go, self.dir / "linkless")
+        self.assertEqual(list((self.dir / "linkless").iterdir()), [])
+        with no_links, mock.patch.object(shutil, "copytree", side_effect=AssertionError("the model is copied")):
+            self.refused(words, self.ship, self.run_a, 8, self.dir / "linkless-export")
+        half = self.dir / "half"
+        shutil.copytree(self.run_a, half)
+        shutil.rmtree(R.step_dir(half, 8))
+        with no_links:
+            self.assertIn("RESUMED at step 6", self.go(half))
 
     def test_clips_that_begin_elsewhere(self):
         """The limit is on the opening alone, the refused run trains no step, and asking without the parts is refused."""
@@ -417,11 +684,42 @@ class Refusals(Work):
         real = R.losses
         with mock.patch.object(R, "losses", lambda *a: {**real(*a), "opening": float("nan")}):
             self.refused("Were their first frames cut off?", self.go, self.dir / "nan", opening_frames=2, max_opening_loss=1e9)
-        for extra in ({"max_opening_loss": 3.0}, {"opening_frames": -1}, {"opening_frames": 2, "max_opening_loss": -1.0}):
+        for extra in ({"max_opening_loss": 3.0}, {"opening_frames": -1}, {"opening_frames": 2, "max_opening_loss": -1.0},
+                      {"opening_frames": 2, "max_opening_loss": 3.0, "dev_jsonl": None}):
             self.refused("--max_opening_loss needs --opening_frames", self.go, self.dir / "asked", **extra)
-        argv = ["train", "--start", self.start, "--language_plan", self.plan, "--speaker", "voice_a", "--train_jsonl", self.train_set,
-                "--out", self.dir / "asked", "--steps", 1, "--warmup", 1, "--seed", 1, "--opening_frames", 2, "--max_opening_loss", 3]
-        self.refused("--dev_jsonl", self.call, *argv)
+
+    def test_cut_clips_in_either_set(self):
+        """A clip that begins with code 1999 stands for a cut one, at a loss of 22.8. Both sets are looked at, the message names
+        the set, and only the limit refuses."""
+        real, first = R.losses, lambda rows: [dict(r, audio_codes=[[1999] * 16] + r["audio_codes"]) for r in rows]
+        sets = {"train_jsonl": data_rows(11, 0), "dev_jsonl": data_rows(4, 100)}
+        cut = {k: tl.write_jsonl(self.dir / f"cut-{k}", first(v)) for k, v in sets.items()}
+
+        def losses(model, batch, *a):
+            got = real(model, batch, *a)
+            if "opening" in got:
+                got["opening"] = (22.8 if (batch["codec_ids"] == 1999).any() else 0.47) * got["opening_n"]
+            return got
+
+        with mock.patch.object(R, "losses", losses):
+            for i, bad in enumerate(((), ("dev_jsonl",), ("train_jsonl",), ("dev_jsonl", "train_jsonl"))):
+                with self.subTest(bad=bad):
+                    asked = {"steps": 1, "warmup": 1, **{k: cut[k] for k in bad}}
+                    said = self.go(self.dir / f"warned{i}", **asked)
+                    self.assertEqual([f"22.8 a frame in --{k}" in said for k in sets], [k in bad for k in sets])
+                    self.assertEqual("WARNING" in said, bool(bad))
+                    self.assertEqual(len(self.log(self.dir / f"warned{i}")), 1, "a warning stops nothing")
+                    asked |= {"opening_frames": 2, "max_opening_loss": 3}
+                    if bad:
+                        self.refused(" and ".join(f"22.8 a frame in --{k}" for k in bad), self.go, self.dir / f"limit{i}", **asked)
+                        self.assertEqual(R.steps_saved(self.dir / f"limit{i}"), [])
+                    else:
+                        self.assertNotIn("WARNING", self.go(self.dir / f"limit{i}", **asked))
+            said = self.go(self.dir / "alone", steps=1, warmup=1, train_jsonl=cut["train_jsonl"], dev_jsonl=None)
+            self.assertIn("WARNING: the first 2 frames of the clips cost the starting row 22.8 a frame in --train_jsonl", said)
+            # The training clips are sampled from the whole file, so its last part is looked at too.
+            late = tl.write_jsonl(self.dir / "late.jsonl", data_rows(40, 400) + first(data_rows(40, 440)))
+            self.assertIn("a frame in --train_jsonl", self.go(self.dir / "late", steps=1, warmup=1, train_jsonl=late))
 
     def test_a_gradient_that_reaches_something_else_stops_the_run(self):
         real = R.loaded
@@ -435,22 +733,35 @@ class Refusals(Work):
             self.refused("something other than the language row", self.go, self.dir / "leak")
 
     def test_a_frozen_weight_that_moves_stops_the_run(self):
-        real = R.bound
-
-        def moves(param, longest):
-            with torch.no_grad():
-                self.model.talker.model.norm.weight[0] += 0.5
-            return real(param, longest)
-
-        load = R.loaded
+        """For good: the same command and an export are refused too, until the folder is gone. The codec table is frozen as
+        well: another language's row, a code's, and the one the trained row stands in for."""
+        real, load = R.bound, R.loaded
 
         def keep(*a):
             self.model, processor = load(*a)
             return self.model, processor
 
-        with mock.patch.object(R, "bound", moves), mock.patch.object(R, "loaded", keep):
-            self.refused("a frozen weight changed", self.go, self.dir / "moved")
-        self.assertFalse((self.dir / "moved" / R.DONE).exists())
+        def moves(where):
+            def bound(param, longest):
+                with torch.no_grad():
+                    where(self.model.talker.model)[0] += 0.5
+                return real(param, longest)
+            return bound
+
+        for i, where in enumerate((lambda m: m.norm.weight, lambda m: m.codec_embedding.weight[2055],
+                                   lambda m: m.codec_embedding.weight[5], lambda m: m.codec_embedding.weight[2087])):
+            out = self.dir / f"moved{i}"
+            with self.subTest(i):
+                with mock.patch.object(R, "bound", moves(where)), mock.patch.object(R, "loaded", keep):
+                    self.refused("a frozen weight changed", self.go, out)
+                self.assertFalse((out / R.DONE).exists())
+                words = "cannot be used: a frozen weight changed during its training"
+                self.refused(words, self.go, out)
+                self.refused(words, self.ship, out, 8, self.dir / "never")
+                self.refused(f"Delete {out} and give the train command again", self.go, out)
+        shutil.rmtree(out)
+        self.go(out)
+        self.same_steps(out, self.run_a, (0, 8))
 
 
 class Export(Work):
@@ -499,13 +810,21 @@ class Export(Work):
                 (bad / "config.json").write_text(json.dumps(c))
             return change
 
+        def rows_file(edit, names=None):
+            def change(bad):
+                rows, ids = load_file(bad / lg.ROWS_FILE), {**tl.BASE_LANGUAGES, **PLAN["names"]}
+                edit(rows)
+                save_file(rows, bad / lg.ROWS_FILE, metadata={"codec_language_id": json.dumps(ids if names is None else names)})
+            return change
+
         def relink(bad):
             (bad / "speech_tokenizer").unlink()
             shutil.copytree(self.base / "speech_tokenizer", bad / "speech_tokenizer")
 
         for words, change in (
                 ("outside the trained rows", self.weights_changed(bump(TABLE, 2055))),
-                ("outside the trained rows", self.weights_changed(bump(TABLE, 2086))),
+                ("outside the trained rows", self.weights_changed(bump(TABLE, 2086))),          # the rows beside the trained one
+                ("outside the trained rows", self.weights_changed(bump(TABLE, 2088))),
                 ("outside the trained rows", self.weights_changed(bump(TABLE, 3000))),
                 ("outside the trained rows", self.weights_changed(bump(other, 0))),
                 ("outside the trained rows", self.weights_changed(lambda sd: sd.pop(other))),
@@ -515,6 +834,12 @@ class Export(Work):
                 ("more than the new names", config(lambda c: c["talker_config"]["spk_id"].update(x=3002))),
                 ("files differ", lambda bad: (bad / "vocab.json").unlink()),
                 ("files differ", lambda bad: (bad / "extra.txt").write_text("x")),
+                ("does not hold rows [2087]", rows_file(lambda r: r[f"{TABLE}.2087"].neg_())),
+                ("does not hold rows [2087]", rows_file(lambda r: r.update({f"{TABLE}.2055": r[f"{TABLE}.2087"].clone()}))),
+                ("does not hold rows [2087]", rows_file(lambda r: r.update({f"{TABLE}.2087": r[f"{TABLE}.2087"].float()}))),
+                ("language names", rows_file(lambda r: None, names=tl.BASE_LANGUAGES)),
+                ("cannot be read back", lambda bad: (bad / lg.ROWS_FILE).unlink()),
+                ("cannot be read back", lambda bad: os.truncate(bad / lg.ROWS_FILE, 50)),
                 ("merges.txt differs", lambda bad: (bad / "merges.txt").write_text("#version: 0.3\n")),
                 ("not the starting model's folder", relink)):
             with self.subTest(words=words):
@@ -524,13 +849,20 @@ class Export(Work):
         real = lg.Languages.write_config
         with mock.patch.object(lg.Languages, "write_config", lambda s, c: real(s, c) | {"tts_model_size": "0b6"}):
             self.refused("more than the new names", self.ship, self.run_a, 8, self.dir / "bad-export")
+        write = R.save_file
+        with mock.patch.object(R, "save_file", lambda rows, *a, **k: write({n: t * 0 for n, t in rows.items()}, *a, **k)):
+            self.refused("does not hold rows [2087]", self.ship, self.run_a, 8, self.dir / "bad-export")
         self.assertFalse((self.dir / "bad-export").exists())
         self.assertFalse(list(self.dir.glob("*.partial")))
 
     def test_refusals(self):
-        self.refused("already there", self.ship, self.run_a, 8, self.made)
-        self.refused("has no step 7", self.ship, self.run_a, 7, self.dir / "x")
+        self.refused("already there. Give another --out", self.ship, self.run_a, 8, self.made)
+        self.refused("has no step 7. Give one of [0, 2, 4, 6, 8]", self.ship, self.run_a, 7, self.dir / "x")
         self.refused("is not the model this run started from", self.ship, self.run_a, 8, self.dir / "x", start=self.base)
+        self.refused("Give the --out of a train command as --run", self.ship, self.dir / "no-run", 8, self.dir / "x")
+        self.refused("Give the folder of such a model", self.ship, self.run_a, 8, self.dir / "x", start=self.dir / "nowhere")
+        (self.dir / "file").write_text("x")
+        self.refused("Give another --out", self.ship, self.run_a, 8, self.dir / "file" / "x")
 
 
 @unittest.skipUnless(tl.CONVERTER.is_file(), f"no converter at {tl.CONVERTER}")
@@ -584,6 +916,39 @@ class ReleaseBuild(Work):
         (pkg / lg.ROWS_FILE).unlink()
         got = A.Languages(cfg, pkg, {A.LANGUAGE_IDS: PLAN["names"]}, {})
         self.assertIn("does not carry row 2087", "\n".join(got.faults))
+
+    def test_a_second_language_keeps_the_first(self):
+        """Wu is added to the model that has gained Mandarin. The builder takes both rows from the one file."""
+        A, plan = adapter_module(), {"names": {"wuu": 2090}, "copy": {"wuu": "cmn"}, "train": ["wuu"]}
+        cfg = json.loads((self.base / "config.json").read_text())
+        (self.dir / "wuu.json").write_text(json.dumps(plan))
+        clips = tl.write_jsonl(self.dir / "wuu.jsonl", data_rows(4, 0, "wuu"))
+        bare = self.dir / "bare"                                    # a model built from a package has the names and no such file
+        shutil.copytree(self.made, bare, symlinks=True)
+        (bare / lg.ROWS_FILE).unlink()
+
+        def built(folder) -> "A.Languages":
+            pkg = Path(tempfile.mkdtemp(dir=self.dir))
+            shutil.copy(folder / lg.ROWS_FILE, pkg)
+            return A.Languages(copy.deepcopy(cfg), pkg, {}, {})
+
+        for start in (self.made, bare):
+            with self.subTest(start.name):
+                run, two = self.dir / f"wuu-{start.name}", self.dir / f"two-{start.name}"
+                self.go(run, start=start, language_plan=self.dir / "wuu.json", train_jsonl=clips, dev_jsonl=None, steps=1, warmup=1)
+                self.ship(run, 1, two, start=start)
+                got, table = built(two), load_file(two / "model.safetensors")[TABLE]
+                self.assertEqual((got.faults, got.added, sorted(got.rows)), ([], {**PLAN["names"], "wuu": 2090}, [2087, 2090]))
+                for r in (2087, 2090):
+                    self.assertTrue(torch.equal(got.rows[r], table[r]))
+                self.assertTrue(torch.equal(table[2087], load_file(self.made / "model.safetensors")[TABLE][2087]))
+                # PLANT: the new row alone. The builder refuses it, and so does the export's own check.
+                rows = load_file(two / lg.ROWS_FILE)
+                del rows[f"{TABLE}.2087"]
+                save_file(rows, two / lg.ROWS_FILE, metadata={"codec_language_id": json.dumps(got.names)})
+                self.assertIn("does not carry row 2087", "\n".join(built(two).faults))
+                langs = lg.Languages(plan, json.loads((start / "config.json").read_text()))
+                self.assertIn("does not hold rows [2087, 2090]", "\n".join(R.export_faults(start, two, langs, table[2090][None])))
 
 
 if __name__ == "__main__":

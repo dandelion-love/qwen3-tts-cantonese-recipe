@@ -2,7 +2,7 @@
 """Give a finished model one more language by training that language's row alone, with every weight frozen.
 
     python trainer/train_language_rows.py train  --start MODEL --language_plan PLAN.json --speaker VOICE \
-        --train_jsonl TRAIN.jsonl --dev_jsonl DEV.jsonl --out RUN --seed 1
+        --train_jsonl TRAIN.jsonl --dev_jsonl DEV.jsonl --out RUN --seed 1 --opening_frames 2 --max_opening_loss 3
     python trainer/train_language_rows.py export --start MODEL --run RUN --step 200 --out MODEL2
 
 The renderer names a language with one row of `talker.model.codec_embedding` (see languages.py). A model fine-tuned on
@@ -26,40 +26,45 @@ THE ROW'S LENGTH IS BOUNDED, by default to the longest language row --start name
 length only drifts up, by about the learning rate times the square root of (width x steps). The model has only ever read
 language rows of one size (1.05 to 1.27 in the public 1.7B base). A longer one is a prompt it has not seen, added to
 every sequence, and a loss on short clips would not show the harm. In the 1.7B base `chinese`, the usual start, is itself
-the longest, so from there the bound acts on many steps and the row turns rather than grows. `cos` in the log says how
-far it has turned from the start.
+the longest, so from there the bound acts on most steps (287 and 295 of 300 in the recorded runs) and the row turns
+rather than grows. `cos` in the log says how far it has turned from the start: 66 to 69 degrees at those runs' saved steps.
 
-THE LEARNING RATE is 3e-3 with 8 clips a step, from a try on the full-size model (docs/other-languages.md): 1e-3 needed
-three times the steps for the same loss, and 1e-2 turned the row away from every row the model knows for little more.
+THE SETTINGS, 300 steps of 8 clips at a learning rate of 3e-3, are those of the recorded runs on the full-size model
+(docs/other-languages.md). They worked there. No other rate was trained to the end, so nothing says they are the best.
 
 THE CLIPS HAVE TO BEGIN WHERE THE MODEL BEGINS. A model that made its own clip usually starts it with a few frames of
 near silence, and usually with the same codes. If those frames are cut off the token stream, as edge silence is cut off
-audio, the first codes left are ones the model hardly ever says first. In a run on such clips the first two frames, of
-about 47, held 45% of the loss that was left. The row's clips began at once and lost the first character in one of six;
-the cut is the likely cause, and no row has been trained on whole clips to show it. So train on the tokens from the
-first frame on. --opening_frames N puts the mean loss of each held-out clip's first N frames in the log, and
---max_opening_loss X refuses the clips before the first step if it is over X with the starting row. In that run, with
-N = 2, it was 22.8 on the cut clips and 0.47 on the same clips whole. Only the held-out clips are checked: training
-clips that were cut pass if the held-out ones are whole, so make both the same way. And it says only that the clips
-begin like the model does, not that a row trained on them will.
+sound, the first codes left are ones the model hardly ever says first. A row trained on such clips lost the first
+character of 24 of 119 takes. Trained on the same clips left whole, with the same settings, two seeds lost it in 0 of 120
+each. So train on the tokens from the first frame on.
+
+THE OPENING CHECK. Before the first step the starting row's loss on the first two frames is measured, on the held-out
+clips and on up to 16 training clips spread evenly over the file. Over 3 a frame, it prints a warning. On the full-size
+model the held-out clips cost 22.8 when they were cut and 0.47 when they were whole. --max_opening_loss X refuses the clips
+instead, if either set is over X. --opening_frames N makes it the first N frames, and also logs that loss for the held-out
+clips at every checkpoint. The check draws no random number and changes no step. It says that the clips begin like the model
+does, not that a row trained on them will.
 
 THE DRAW. Which clips each step sees depends only on --seed and the step, so a killed run continues exactly where it
 was: give the same command again. A run folder made with other data, another model or other settings is refused.
 Checkpoints are a few tens of KB, so all of them are kept, step 0 included: that one is the untrained copy.
 
     RUN/run.json               what was asked, with the hash of every input
-    RUN/log.jsonl              per step: loss, gradient, row length; per checkpoint: loss on --dev_jsonl
+    RUN/log.jsonl              the opening check; per step: loss, gradient, row length; per checkpoint: loss on --dev_jsonl
     RUN/step-000100/           the row and its optimizer state
     RUN/done.json              written last
+    RUN/unusable.json          only if a frozen weight changed: nothing trains on from this folder or exports from it
 
 THE EXPORT copies MODEL's file, writes the row's bytes, and then compares the two files byte for byte. Any difference
 outside those bytes, or in config.json beyond the new names, removes the export. language_rows.safetensors in it is what
-a LoRA package of MODEL needs to carry the language too.
+a LoRA package of MODEL needs to carry the language too. It holds the new row and every language row MODEL had gained
+before, and is read back and compared with the table.
 """
 from __future__ import annotations
 
 import argparse
 import hashlib
+import itertools
 import json
 import math
 import os
@@ -71,7 +76,7 @@ from pathlib import Path
 os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
 
 import torch
-from safetensors import safe_open
+from safetensors import SafetensorError, safe_open
 from safetensors.torch import load_file, save_file
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -80,15 +85,26 @@ from dataset import TTSDataset  # noqa: E402
 
 TABLE = "talker.model.codec_embedding.weight"
 STATE_FILE, STATE_JSON, RUN_JSON, LOG, DONE = "row_state.safetensors", "state.json", "run.json", "log.jsonl", "done.json"
+UNUSABLE, LINK_CHECK = "unusable.json", ".link-check"
 FORMAT = 1
+OPENING_FRAMES, OPENING_LIMIT, OPENING_SAMPLE = 2, 3.0, 16      # the opening check: frames, the loss it warns over, training clips
+CODEBOOKS = 16
+PLAN_FORM = '{"names": {"cmn": 2087}, "copy": {"cmn": "chinese"}, "train": ["cmn"]}'
+ROW_FORM = 'a JSON object with "text", "language" (such as "cmn") and "audio_codes", a list that has 16 codes for each frame'
 
 
 class RowTrainingError(SystemExit):
     """A run or an export that would not be what it says."""
 
 
-def read_json(path) -> dict:
-    return json.loads(Path(path).read_text(encoding="utf-8"))
+def read_json(path, then: str = "Put the file back, or give the right path") -> dict:
+    """`then`: what to do when it is not there or cannot be read."""
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise RowTrainingError(f"cannot read {path}: {exc.strerror}. {then}") from None
+    except ValueError as exc:
+        raise RowTrainingError(f"{path} is not valid JSON: {exc}. {then}") from None
 
 
 def write_json(path: Path, value) -> None:
@@ -100,16 +116,52 @@ def write_json(path: Path, value) -> None:
 def model_file(checkpoint) -> Path:
     path = Path(checkpoint) / "model.safetensors"
     if not path.is_file():
-        raise RowTrainingError(f"{path} is not there: this mode works on a merged model in one safetensors file")
+        raise RowTrainingError(f"{path} is not there: this mode works on a merged model in one safetensors file. Give the "
+                               "folder of such a model")
     return path
+
+
+def config_of(checkpoint) -> dict:
+    """The model's config.json, once it is known to have what this file reads from it."""
+    model_file(checkpoint)
+    path = Path(checkpoint) / "config.json"
+    config = read_json(path, "Give the folder of a finished merged model")
+    try:
+        lg.Languages({}, config)
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        raise RowTrainingError(f"{path} is not the config of a Qwen3-TTS model ({exc!r}). Give the folder of a finished "
+                               "merged model") from None
+    return config
+
+
+def check_links(start, folder: Path) -> None:
+    """An export links to --start's speech tokenizer (682 MB). Make one link and remove it, before any work is lost."""
+    if not (Path(start) / "speech_tokenizer").is_dir():
+        return
+    link = folder / LINK_CHECK
+    try:
+        link.unlink(missing_ok=True)
+        os.symlink(folder, link, target_is_directory=True)
+        link.unlink()
+    except OSError as exc:
+        raise RowTrainingError(f"cannot make a symbolic link in {folder} ({exc.strerror}), and an export links to "
+                               f"{Path(start) / 'speech_tokenizer'}. Give an --out on a disk that has links") from None
 
 
 # ---------------------------------------------------------------------------------------------------------- the plan
 def plan_for(plan_path, start) -> lg.Languages:
-    langs = lg.load(str(plan_path), str(start))
+    config, form = config_of(start), f"A plan looks like {PLAN_FORM}"
+    plan = read_json(plan_path, form)
+    try:
+        langs = lg.Languages(plan, config)
+    except lg.LanguagePlanError:
+        raise
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        raise RowTrainingError(f"{plan_path} is not a plan ({exc}). {form}") from None
     if langs.applied_before or not langs.copies:
         raise RowTrainingError(f"{start} already carries every name in the plan, or the plan copies nothing: there is no "
-                               "new row to train")
+                               "new row to train. Name a new row and copy a vector to it, or start from the model as it "
+                               "was before")
     new = set(langs.new_names.values()) - set(langs.named_before)
     if not langs.trained or not set(langs.trained) <= new:
         raise RowTrainingError(f"`train` is rows {langs.trained}; it has to name new rows only ({sorted(new)}). Any other "
@@ -123,8 +175,12 @@ def plan_for(plan_path, start) -> lg.Languages:
 
 
 def table_of(checkpoint) -> torch.Tensor:
-    with safe_open(str(model_file(checkpoint)), framework="pt") as f:
-        return f.get_tensor(TABLE)
+    path = model_file(checkpoint)
+    try:
+        with safe_open(str(path), framework="pt") as f:
+            return f.get_tensor(TABLE)
+    except (SafetensorError, OSError) as exc:
+        raise RowTrainingError(f"{path} cannot be read as a Qwen3-TTS model ({exc}). Build or download it again") from None
 
 
 def starting_table(langs: lg.Languages, start, copy_from=None) -> torch.Tensor:
@@ -153,19 +209,42 @@ class RowDataset(TTSDataset):
                 "ref_mel": torch.zeros(1, 1, 1), "language_id": self.languages.id_of(item.get("language"))}
 
 
-def read_rows(path, langs: lg.Languages) -> list[dict]:
-    with open(path, encoding="utf-8") as fh:
-        rows = [json.loads(line) for line in fh if line.strip()]
+def read_rows(path, langs: lg.Languages, codes: int) -> list[dict]:
+    """The clips of one file, refused by line if any could not be trained on. `codes`: how many a codebook has."""
+    rows, at = [], []
+    try:
+        with open(path, encoding="utf-8") as fh:
+            for n, line in enumerate(fh, 1):
+                if line.strip():
+                    try:
+                        rows.append(json.loads(line))
+                    except json.JSONDecodeError as exc:
+                        raise RowTrainingError(f"{path}, line {n} is not valid JSON: {exc}. A row is {ROW_FORM}") from None
+                    at.append(n)
+    except (OSError, UnicodeDecodeError) as exc:
+        raise RowTrainingError(f"cannot read {path}: {exc}. Give a UTF-8 file with one JSON row a line") from None
     if not rows:
-        raise RowTrainingError(f"{path} has no rows")
+        raise RowTrainingError(f"{path} has no rows. A row is {ROW_FORM}")
+
+    def refuse(bad, what: str) -> None:
+        if ix := [i for i, r in enumerate(rows) if bad(r)]:
+            raise RowTrainingError(f"{path}: {len(ix)} of {len(rows)} rows (first: line {at[ix[0]]}) {what}")
+
+    refuse(lambda r: not isinstance(r, dict), f"are not JSON objects. A row is {ROW_FORM}")
     langs.check_rows(rows, str(path))
-    idle = [i for i, r in enumerate(rows) if langs.id_of(r.get("language")) not in langs.trained]
-    if idle:
-        raise RowTrainingError(f"{path}: {len(idle)} rows (first {idle[0]}) are not in a trained language. They cannot "
-                               "reach the row")
-    empty = [i for i, r in enumerate(rows) if not r["audio_codes"] or not str(r["text"]).strip()]
-    if empty:
-        raise RowTrainingError(f"{path}: {len(empty)} rows (first {empty[0]}) have no text or no audio codes")
+    name = next(n for n, row in langs.ids.items() if row in langs.trained)
+    refuse(lambda r: langs.id_of(r.get("language")) is None,
+           f'name no language, so they are not in a trained language. Add "language": "{name}" to each row that is in it')
+    refuse(lambda r: langs.id_of(r["language"]) not in langs.trained,
+           "are not in a trained language. They cannot reach the row: leave them out")
+    refuse(lambda r: not isinstance(r.get("text"), str) or not r["text"].strip() or not r.get("audio_codes"),
+           f"have no text or no audio codes. A row is {ROW_FORM}")
+    refuse(lambda r: not isinstance(r["audio_codes"], list) or any(
+        not isinstance(f, list) or len(f) != CODEBOOKS or any(type(c) is not int for c in f) for f in r["audio_codes"]),
+           f"have `audio_codes` that are not {CODEBOOKS} whole numbers for each frame. Are they the other way round, as "
+           f"{CODEBOOKS} long lists? Then write list(zip(*audio_codes))")
+    refuse(lambda r: any(not 0 <= c < codes for f in r["audio_codes"] for c in f),
+           f"have a code that is not between 0 and {codes - 1}. Make the codes again with the model's own speech tokenizer")
     return rows
 
 
@@ -277,16 +356,24 @@ def save_step(run: Path, step: int, param, optimizer, fingerprint: str, langs: l
 
 
 def read_step(folder: Path, fingerprint: str) -> dict:
-    state = read_json(folder / STATE_JSON)
-    if state["fingerprint"] != fingerprint:
-        raise RowTrainingError(f"{folder} was written by another run")
-    if lg._sha256(str(folder / STATE_FILE)) != state["sha256"]:
-        raise RowTrainingError(f"{folder}/{STATE_FILE} is not the file that was written: it is damaged")
-    return state | load_file(folder / STATE_FILE)
+    again = f"Delete {folder} and give the same train command again: it goes on from the checkpoint before it"
+    state, path = read_json(folder / STATE_JSON, again), folder / STATE_FILE
+    if state.get("fingerprint") != fingerprint:
+        raise RowTrainingError(f"{folder} was written by another run. {again}")
+    if not path.is_file() or lg._sha256(str(path)) != state.get("sha256"):
+        raise RowTrainingError(f"{path} is not the file that was written: it is damaged. {again}")
+    return state | load_file(path)
 
 
 def steps_saved(run: Path) -> list[int]:
     return sorted(int(p.name[5:]) for p in run.glob("step-*") if (p / STATE_JSON).is_file())
+
+
+def check_usable(run: Path) -> None:
+    if (run / UNUSABLE).is_file():
+        raise RowTrainingError(f"{run} cannot be used: a frozen weight changed during its training, so its rows were made for "
+                               f"a model that is not --start. Delete {run} and give the train command again. If it happens "
+                               "again, look for what changes the weights: this computer's memory, or an edit to the code")
 
 
 # ---------------------------------------------------------------------------------------------------------- training
@@ -299,10 +386,9 @@ def loaded(start, device: str):
 
 def settings(a, langs: lg.Languages) -> dict:
     """Everything that decides the result. Two runs with the same settings are the same run."""
-    config = read_json(Path(a.start) / "config.json")
-    voices = config["talker_config"].get("spk_id") or {}
+    voices = config_of(a.start)["talker_config"].get("spk_id") or {}
     if a.speaker not in voices:
-        raise RowTrainingError(f"--speaker {a.speaker!r} is not a baked voice of {a.start}: {sorted(voices)}")
+        raise RowTrainingError(f"--speaker {a.speaker!r} is not a baked voice of {a.start}. Give one of {sorted(voices)}")
     return {"format": FORMAT, "plan": langs.plan, "trained_rows": langs.trained, "codec_language_id": langs.ids,
             "start_sha256": lg._sha256(str(model_file(a.start))),
             "copy_from_sha256": lg._sha256(str(model_file(a.copy_from))) if a.copy_from else None,
@@ -315,6 +401,14 @@ def settings(a, langs: lg.Languages) -> dict:
             **{k: v for k in ("opening_frames", "max_opening_loss") if (v := getattr(a, k))}}
 
 
+def opening_fault(cost: dict, frames: int, limit: float) -> str | None:
+    """What is wrong with sets of clips whose first frames cost over `limit`, in words, or None. `not <=`: a loss that is
+    not a number is a fault too."""
+    over = " and ".join(f"{v:.1f} a frame in --{name}_jsonl" for name, v in cost.items() if not v <= limit)
+    return over and (f"the first {frames} frames of the clips cost the starting row {over}, over {limit:g}: they do not begin "
+                     "as this model begins a clip. Were their first frames cut off?")
+
+
 def train(a) -> int:
     if not torch.cuda.is_available() and os.environ.get("QWEN_ALLOW_CPU_TRAIN") != "1":
         raise RowTrainingError("no GPU. A full-size step takes minutes on a CPU; to do it on purpose set "
@@ -324,26 +418,45 @@ def train(a) -> int:
                                "0, and --warmup is between 1 and --steps")
     if a.opening_frames < 0 or a.max_opening_loss < 0 or a.max_opening_loss and not (a.opening_frames and a.dev_jsonl):
         raise RowTrainingError("--max_opening_loss needs --opening_frames, which says what the opening is, and --dev_jsonl, "
-                               "which it is measured on")
+                               "clips to hold out, and neither number may be under 0. Leave it out and the check only warns")
+    if a.max_row_norm is not None and not a.max_row_norm > 0:
+        raise RowTrainingError("--max_row_norm is a length, so it is over 0. Leave it out to hold the row to the longest "
+                               "language row --start names, or give inf for no bound. A run started with 0 had no bound: "
+                               "it goes on with inf")
+    a.max_row_norm = 0.0 if a.max_row_norm == math.inf else a.max_row_norm      # how run.json has always said "no bound"
+    run = Path(a.out)
+    if run.exists() and not run.is_dir():
+        raise RowTrainingError(f"--out {run} is a file. Give a folder, or a name that is not taken")
+    check_usable(run)
     langs = plan_for(a.language_plan, a.start)
-    rows = read_rows(a.train_jsonl, langs)
-    dev = read_rows(a.dev_jsonl, langs) if a.dev_jsonl else []
+    codes = int(config_of(a.start)["talker_config"]["code_predictor_config"]["vocab_size"])
+    rows = read_rows(a.train_jsonl, langs, codes)
+    dev = read_rows(a.dev_jsonl, langs, codes) if a.dev_jsonl else []
     if n := overlap(rows, dev):
         raise RowTrainingError(f"{n} of the {len(dev)} rows of --dev_jsonl have a text that is also trained on: they "
-                               "cannot choose a checkpoint")
+                               "cannot choose a checkpoint. Take them out of one of the two files")
     first = starting_table(langs, a.start, a.copy_from)[langs.trained].float()
-    run, asked = Path(a.out), settings(a, langs)
+    asked = settings(a, langs)
+    due = sorted({0, *range(a.checkpoint_every, a.steps, a.checkpoint_every), a.steps})
+    # A checkpoint someone deleted, because it was damaged, is made again, and so is every later one.
+    saved = list(itertools.takewhile(steps_saved(run).__contains__, due))
     if (run / RUN_JSON).is_file():
-        was = read_json(run / RUN_JSON)["settings"]
+        was = read_json(run / RUN_JSON, f"Delete {run} and train again")["settings"]
         if was != asked:
             raise RowTrainingError(f"{run} holds another run. Different: " + ", ".join(
-                k for k in sorted(set(was) | set(asked)) if was.get(k) != asked.get(k)))
-        if (run / DONE).is_file():
+                k for k in sorted(set(was) | set(asked)) if was.get(k) != asked.get(k))
+                + ". Give a new --out, or what that run was started with")
+        if (run / DONE).is_file() and saved == due:
             print(f"{run} is finished")
             return 0
-    elif run.exists() and any(run.iterdir()):
-        raise RowTrainingError(f"{run} is not empty and holds no {RUN_JSON}")
-    run.mkdir(parents=True, exist_ok=True)
+    else:                                                       # a stop before run.json was there leaves these two
+        if run.exists() and {p.name for p in run.iterdir()} - {RUN_JSON + ".tmp", LINK_CHECK}:
+            raise RowTrainingError(f"{run} is not empty and holds no {RUN_JSON}. Give another --out, or empty it")
+        try:
+            run.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise RowTrainingError(f"cannot make the folder {run} ({exc.strerror}). Give another --out") from None
+        check_links(a.start, run)
     fingerprint = hashlib.sha256(json.dumps(asked, sort_keys=True).encode()).hexdigest()
     write_json(run / RUN_JSON, {"settings": asked, "fingerprint": fingerprint, "torch": torch.__version__,
                                 "train_rows": len(rows), "dev_rows": len(dev),
@@ -364,11 +477,12 @@ def train(a) -> int:
     with torch.no_grad():
         param.copy_(first.to(param.device))
     if [n for n, p in model.named_parameters() if p.requires_grad] != [TABLE[: -len("weight")] + lg.ROWS_PARAM]:
-        raise RowTrainingError("something other than the language row would train")
+        raise RowTrainingError("something other than the language row would train. That is a fault in the code: undo any edit "
+                               "to it")
     optimizer = torch.optim.AdamW([param], lr=a.lr, weight_decay=0.0)
 
     done, log = 0, run / LOG
-    if saved := steps_saved(run):
+    if saved:
         s, done = read_step(step_dir(run, saved[-1]), fingerprint), saved[-1]
         with torch.no_grad():
             param.copy_(s["rows"].to(param.device))
@@ -376,7 +490,8 @@ def train(a) -> int:
             optimizer.state[param] = {"step": torch.tensor(float(done)), "exp_avg": s["exp_avg"].to(param.device),
                                       "exp_avg_sq": s["exp_avg_sq"].to(param.device)}
         kept = []
-        for line in log.read_text(encoding="utf-8").splitlines():
+        # No log yet: the run stopped after it saved step 0 and before it wrote a line.
+        for line in log.read_text(encoding="utf-8").splitlines() if log.is_file() else []:
             try:
                 if json.loads(line)["step"] <= done:
                     kept.append(line)
@@ -397,25 +512,34 @@ def train(a) -> int:
     speaker = asked["speaker_row"]
 
     @torch.no_grad()
-    def score_dev(step):
-        if not dev:
-            return
+    def mean_losses(clips, which, sub, opening) -> dict:
         tot = {}
-        for i in range(0, len(dev), a.batch_size):
-            batch = dev_data.collate_fn([dev_data[j] for j in range(i, min(i + a.batch_size, len(dev)))])
-            for k, v in losses(model, batch, speaker, True, a.opening_frames).items():
+        for i in range(0, len(which), a.batch_size):
+            batch = clips.collate_fn([clips[j] for j in which[i:i + a.batch_size]])
+            for k, v in losses(model, batch, speaker, sub, opening).items():
                 tot[k] = tot.get(k, 0) + float(v)
-        opening = {"opening": tot["opening"] / tot["opening_n"]} if a.opening_frames else {}
-        note(kind="dev", step=step, talker=tot["talker"] / tot["talker_n"], sub=tot["sub"] / tot["sub_n"], rows=len(dev), **opening)
-        return opening.get("opening")
+        return {k: tot[k] / tot[k + "_n"] for k in ("talker", "sub", "opening") if k in tot}
+
+    def score_dev(step, opening=a.opening_frames):
+        got = mean_losses(dev_data, range(len(dev)), True, opening)
+        shown = {"opening": got["opening"]} if a.opening_frames else {}
+        note(kind="dev", step=step, talker=got["talker"], sub=got["sub"], rows=len(dev), **shown)
+        return got.get("opening")
 
     if not saved:
-        cost = score_dev(0)
-        if a.max_opening_loss and not cost <= a.max_opening_loss:
-            raise RowTrainingError(f"the first {a.opening_frames} frames of the --dev_jsonl clips cost the starting row {cost:.1f} "
-                                   f"a frame, over --max_opening_loss {a.max_opening_loss:g}: they do not begin as this model "
-                                   "begins a clip. Were their first frames cut off? If so, mend the training clips too, and "
-                                   f"give a new --out or delete {run}: it is kept for these clips and settings only")
+        frames, n = a.opening_frames or OPENING_FRAMES, min(OPENING_SAMPLE, len(rows))
+        cost = {"dev": score_dev(0, frames)} if dev else {}
+        # Evenly spread, so no random number is drawn for it and a file made of parts is seen in each.
+        cost["train"] = mean_losses(data, [i * len(rows) // n for i in range(n)], False, frames)["opening"]
+        note(kind="opening", step=0, frames=frames, **cost, train_clips=n)
+        if a.max_opening_loss and (fault := opening_fault(cost, frames, a.max_opening_loss)):
+            raise RowTrainingError(f"{fault} Nothing was trained. Make the codes again from the untrimmed sound, for the "
+                                   f"training clips and the held-out ones, then give a new --out or delete {run}: it is kept "
+                                   "for these clips and settings only")
+        if fault := opening_fault(cost, frames, OPENING_LIMIT):
+            print(f"WARNING: {fault} A row trained on such clips can lose the first character of a sentence. To mend it, stop "
+                  "this run, make the codes again from the untrimmed sound, and train with a new --out. --opening_frames 2 "
+                  "--max_opening_loss 3 refuses such clips", flush=True)
         save_step(run, 0, param, optimizer, fingerprint, langs)
     size, bounded = a.batch_size * a.accumulate, 0
     for step in range(done, a.steps):
@@ -437,9 +561,11 @@ def train(a) -> int:
         if step == done:
             stray = [n for n, p in model.named_parameters() if p.grad is not None and p is not param]
             if stray or param.grad is None or not bool((param.grad != 0).any(dim=1).all()):
-                raise RowTrainingError(f"the gradient must reach every trained row and nothing else; it reached {stray}")
+                raise RowTrainingError("the gradient must reach every trained row and nothing else; it reached "
+                                       f"{stray or 'too little'}. That is a fault in the code, not in the clips: undo any edit to it")
         if not math.isfinite(talker) or not bool(torch.isfinite(param.grad).all()):
-            raise RowTrainingError(f"step {step + 1}: the loss or its gradient is not a number")
+            raise RowTrainingError(f"step {step + 1}: the loss or its gradient is not a number. Train with a lower --lr and a "
+                                   "new --out. If it is step 1, the model is broken: build it again")
         grad = float(param.grad.norm())
         torch.nn.utils.clip_grad_norm_([param], 1.0)
         optimizer.step()
@@ -449,10 +575,13 @@ def train(a) -> int:
              norm=float(param.detach().norm(dim=1).max()),
              cos=float(torch.nn.functional.cosine_similarity(param.detach().cpu(), first).min()), bounded=hit)
         if (step + 1) % a.checkpoint_every == 0 or step + 1 == a.steps:
-            score_dev(step + 1)
+            if dev:
+                score_dev(step + 1)
             save_step(run, step + 1, param, optimizer, fingerprint, langs)
     if frozen_digest(model) != before:
-        raise RowTrainingError("a frozen weight changed during training: nothing here may be used")
+        write_json(run / UNUSABLE, {"why": "a frozen weight changed during training", "found_after_step": a.steps})
+        raise RowTrainingError(f"a frozen weight changed during training: nothing in {run} may be used. Delete it and give the "
+                               "train command again")
     write_json(run / DONE, {"step": a.steps, "fingerprint": fingerprint, "longest_row": longest,
                             "steps_bounded_since_start_or_resume": bounded, "frozen_weights_sha256": before,
                             "peak_gpu_gb": round(torch.cuda.max_memory_allocated() / 1e9, 2) if torch.cuda.is_available() else None})
@@ -494,6 +623,34 @@ def file_differs(a: Path, b: Path, spans) -> str | None:
     return None
 
 
+def package_rows(start: Path, langs: lg.Languages) -> list[int]:
+    """The rows a LoRA package of the export has to carry: the trained ones, the row of every name the public base lacks,
+    and those in the starting model's own file, so that a second language does not lose the first."""
+    path, own = start / lg.ROWS_FILE, set()
+    if path.is_file():
+        try:
+            with safe_open(str(path), framework="pt") as f:
+                own = {int(k.rpartition(".")[2]) for k in f.keys()}
+        except (SafetensorError, OSError, ValueError) as exc:
+            raise RowTrainingError(f"{path} cannot be read ({exc}). Build {start} again") from None
+    named = {row for n, row in langs.ids.items() if n not in lg.BASE_NAMES or n in langs.plan["names"]}
+    return sorted(set(langs.trained) | named | own & set(langs.ids.values()))
+
+
+def package_rows_fault(made: Path, want: list[int], ids: dict) -> str | None:
+    """Read language_rows.safetensors back and hold it against the table of the model beside it."""
+    try:
+        with safe_open(str(made / lg.ROWS_FILE), framework="pt") as f:
+            got = {k: f.get_tensor(k) for k in f.keys()}
+            names = json.loads((f.metadata() or {})["codec_language_id"])
+    except (SafetensorError, OSError, KeyError, ValueError) as exc:
+        return f"{lg.ROWS_FILE} cannot be read back ({exc!r})"
+    table = table_of(made)
+    if {k: (v.dtype, raw(v)) for k, v in got.items()} != {f"{TABLE}.{r}": (table.dtype, raw(table[r])) for r in want}:
+        return f"{lg.ROWS_FILE} does not hold rows {want} as the model's table has them"
+    return None if names == ids else f"{lg.ROWS_FILE} does not carry the model's language names"
+
+
 def export_faults(start: Path, made: Path, langs: lg.Languages, table_rows: torch.Tensor) -> list[str]:
     """Every way `made` is not `start` plus the trained rows and their names. Read back from the disk."""
     faults, spans = [], []
@@ -512,6 +669,8 @@ def export_faults(start: Path, made: Path, langs: lg.Languages, table_rows: torc
         faults.append("config.json does not carry the new names")
     if config != read_json(start / "config.json"):
         faults.append("config.json differs in more than the new names")
+    if d := package_rows_fault(made, package_rows(start, langs), langs.ids):
+        faults.append(d)
     ours = {"model.safetensors", "config.json", lg.ROWS_FILE}
     names = lambda d: {p.relative_to(d).as_posix() for p in Path(d).rglob("*")
                        if p.is_file() and p.relative_to(d).parts[0] != "speech_tokenizer"} - ours
@@ -530,22 +689,29 @@ def raw(t: torch.Tensor) -> bytes:
 def export(a) -> int:
     from sft_12hz_lora_mlflow import start_export
     start, run, out = Path(a.start), Path(a.run), Path(a.out)
-    record = read_json(run / RUN_JSON)
+    check_usable(run)
+    record = read_json(run / RUN_JSON, "Give the --out of a train command as --run")
     asked = record["settings"]
     if out.exists():
-        raise RowTrainingError(f"{out} is already there")
+        raise RowTrainingError(f"{out} is already there. Give another --out, or delete it if you no longer need it")
     if (sha := lg._sha256(str(model_file(start)))) != asked["start_sha256"]:
         raise RowTrainingError(f"{start} (sha256 {sha[:12]}) is not the model this run started from "
-                               f"({asked['start_sha256'][:12]})")
-    config = read_json(start / "config.json")
+                               f"({asked['start_sha256'][:12]}). Give the --start of the train command")
+    config = config_of(start)
     langs = lg.Languages(asked["plan"], config)
     if a.step not in steps_saved(run):
-        raise RowTrainingError(f"{run} has no step {a.step}: {steps_saved(run)}")
+        raise RowTrainingError(f"{run} has no step {a.step}. Give one of {steps_saved(run)}")
     rows = read_step(step_dir(run, a.step), record["fingerprint"])["rows"]
     table = table_of(start)
     table_rows = rows.to(table.dtype)
     if not bool(torch.isfinite(table_rows).all()):
-        raise RowTrainingError("the trained row holds a value that is not a number")
+        raise RowTrainingError("the trained row holds a value that is not a number. Export an earlier step, or train again with "
+                               "a lower --lr")
+    try:
+        out.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise RowTrainingError(f"cannot make the folder {out.parent} ({exc.strerror}). Give another --out") from None
+    check_links(start, out.parent)
     tmp = out.with_name(out.name + ".partial")
     shutil.rmtree(tmp, ignore_errors=True)
     try:
@@ -557,9 +723,11 @@ def export(a) -> int:
                 fh.write(raw(table_rows[j]))
                 table[row] = table_rows[j]
         write_json(tmp / "config.json", langs.write_config(config))
-        langs.save_rows(str(tmp), {TABLE: table})
+        save_file({f"{TABLE}.{r}": table[r].clone() for r in package_rows(start, langs)}, tmp / lg.ROWS_FILE,
+                  metadata={"codec_language_id": json.dumps(langs.ids)})
         if faults := export_faults(start, tmp, langs, table_rows):
-            raise RowTrainingError("refusing the export:\n  - " + "\n  - ".join(faults))
+            raise RowTrainingError("refusing the export, which is removed:\n  - " + "\n  - ".join(faults) + "\nGive the same "
+                                   "command again. If it is refused again, check the disk, and undo any edit to the code")
         os.replace(tmp, out)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -588,11 +756,15 @@ def main(argv=None) -> int:
     t.add_argument("--warmup", type=int, default=10)
     t.add_argument("--checkpoint_every", type=int, default=100)
     t.add_argument("--seed", type=int, required=True)
-    t.add_argument("--max_row_norm", type=float, help="0 for no bound; default the longest language row --start names")
+    t.add_argument("--max_row_norm", type=float, help="how long a row may get; default the longest language row --start "
+                   "names, inf for no bound")
     t.add_argument("--sub_talker_weight", type=float, default=0.0)
-    t.add_argument("--opening_frames", type=int, default=0, help="log the held-out loss of each clip's first N frames too")
+    t.add_argument("--opening_frames", type=int, default=0,
+                   help="log the held-out loss of each clip's first N frames at every checkpoint (the check before step 1 is "
+                        "always made, on the first 2 without this)")
     t.add_argument("--max_opening_loss", type=float, default=0.0,
-                   help="refuse the clips if that loss is over this before the first step (0: do not ask); reads --dev_jsonl only")
+                   help="refuse the clips if that loss is over this before the first step, held out or trained on (0: only warn "
+                        "over 3)")
     e = sub.add_parser("export", help="the starting model with a saved step's rows and names in it")
     e.add_argument("--start", required=True)
     e.add_argument("--run", required=True)
