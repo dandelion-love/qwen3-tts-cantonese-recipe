@@ -420,7 +420,37 @@ def recipe_flags(t: dict) -> list:
         raise SystemExit("[train].seed is not set: an unseeded build cannot be reproduced (the trainer shuffles and "
                          "initialises LoRA at random without it)")
     flags = [x for k in keys for x in (f"--{k}", t[k])]
+    flags += ["--copy_speech_tokenizer"] if t.get("copy_speech_tokenizer") else []
     return flags + (["--fast_kernels"] if t.get("fast_kernels") else [])   # exploration only
+
+
+def language_flags(r: Recipe) -> list:
+    """[train.languages] as the trainer's plan file, with the replay rows. Both phases get the same flags: a phase
+    trained without them would train its rows with no language again, and rehearse nothing."""
+    t = r.cfg["train"]
+    plan, share = t.get("languages"), t.get("replay_share", 0)
+    if plan is None:
+        if share:
+            raise SystemExit("[train].replay_share needs a [train.languages] table")
+        return []
+    f = r.work / "train" / "language-plan.json"
+    if not r.dry:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(json.dumps(plan, indent=1) + "\n", encoding="utf-8")
+    return ["--language_plan", f] + (["--replay_jsonl", r.path("replay_set"), "--replay_share", share] if share else [])
+
+
+def same_languages(r: Recipe) -> None:
+    """Refuse a speaker phase under another plan than the language phase it starts from: its rows would train on other
+    prompts than the ones that phase taught."""
+    f = r.work / "records" / "train-lang.json"
+    if r.dry or not f.is_file():
+        return
+    was = (json.loads(f.read_text(encoding="utf-8")).get("languages") or {}).get("plan")
+    now = r.cfg["train"].get("languages")
+    if was != now:
+        raise SystemExit(f"[train.languages] is {now}, and the language phase trained with {was} ({f}): both phases take "
+                         "the same plan")
 
 
 def mlflow_run_id(db: Path) -> str | None:
@@ -437,7 +467,7 @@ def train(r: Recipe, phase: str, init: Path, data: Path, extra: list) -> dict:
     out = r.work / "train" / phase
     db = r.work / "train" / "mlflow.db"
     cmd = [r.py, TRAINER, "--init_model_path", init, "--output_model_path", out, "--train_jsonl", data,
-           *recipe_flags(t), "--mlflow_tracking_uri", f"sqlite:///{db}", *extra]
+           *recipe_flags(t), "--mlflow_tracking_uri", f"sqlite:///{db}", *extra, *language_flags(r)]
     if not r.dry:
         init_cfg = Path(init) / "config.json"     # refuse a base of the wrong size before the card is spent on it
         if not init_cfg.is_file():
@@ -459,6 +489,10 @@ def train(r: Recipe, phase: str, init: Path, data: Path, extra: list) -> dict:
            "mlflow_run_id": mlflow_run_id(db), "card_free": card_free, "tts_model_type": cfg.get("tts_model_type"),
            "tts_model_size": cfg.get("tts_model_size"), "spk_id": cfg.get("talker_config", {}).get("spk_id"),
            "weights_sha256": weights_sha256(out / "final_merged")}
+    if t.get("languages") is not None:
+        rec["languages"] = {"plan": t["languages"], "replay_share": t.get("replay_share", 0),
+                            "replay_sha256": sha256(r.path("replay_set")) if t.get("replay_share") else None,
+                            "codec_language_id": cfg["talker_config"]["codec_language_id"]}
     require_size(cfg, model_size(r), f"{phase} export")
     return rec
 
@@ -471,6 +505,7 @@ def stage_train_lang(r: Recipe) -> None:
 
 def stage_train_spk(r: Recipe) -> None:
     name = r.cfg["train"]["speaker_name"]
+    same_languages(r)
     rec = train(r, "spk", r.work / "train" / "lang" / "final_merged",
                 r.work / "sets" / r.cfg["sets"]["train"]["speaker"]["file"], ["--speaker_name", name, *r.cfg["train"].get("speaker_extra", [])])
     if not r.dry and rec["spk_id"] != {name: 3000}:
@@ -745,6 +780,9 @@ def check_pins(r: Recipe) -> list[str]:
         missing += [f"selection_sha256.{w}" for w in SETS if not sel.get(w)]
     if "seed" not in r.cfg["train"]:
         missing.append("[train].seed")
+    replay = bool(r.cfg["train"].get("replay_share"))
+    if replay and not pins.get("replay_sha256"):
+        missing.append("replay_sha256")
     if missing:
         raise SystemExit(f"[profile.{r.profile}] leaves inputs unpinned: {', '.join(missing)}. A build that does not "
                          "pin them cannot be compared with a release")
@@ -764,6 +802,16 @@ def check_pins(r: Recipe) -> list[str]:
         raise SystemExit(f"pins.base_model_revision is {pins['base_model_revision']}, but {base} is {got}")
     later += [f"selection_sha256.{w}: {'recorded by this build' if v == RECORD else 'checked after select'}"
               for w, v in sel.items()]
+    if replay:
+        rows = r.path("replay_set")
+        if not rows.is_file():
+            if not r.dry:
+                raise SystemExit(f"[train].replay_share is set and {rows} is missing")
+            later.append(f"replay_sha256 {pins['replay_sha256']}: {rows} is not there to check")
+        elif pins["replay_sha256"] == RECORD:
+            later.append(f"replay_sha256: recorded by this build ({sha256(rows)})")
+        elif pins["replay_sha256"] != sha256(rows):
+            raise SystemExit(f"pins.replay_sha256 is {pins['replay_sha256']}, but {rows} is {sha256(rows)}")
     return later
 
 
@@ -912,6 +960,9 @@ def stage_check(r: Recipe) -> None:
           f"{a['converter_present']}, codec {a['codec_present']}); build: bash scripts/build_gguf_runtime.sh")
     probe = card_memory().free_mib(python=r.py)
     print(f"card free: {probe['mib']} MiB ({probe['method'] or 'not measured: ' + '; '.join(probe['errors'])})")
+    if r.cfg["train"].get("languages") is not None:     # a plan the trainer would refuse is refused before the data stages
+        plan = language_flags(r)
+        r.run("check", [r.py, TRAINER.parent / "languages.py", plan[1], r.path("base_model"), *plan[3:4]])
 
 
 def stage_status(r: Recipe) -> None:

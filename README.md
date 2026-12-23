@@ -36,12 +36,13 @@ times, are in [docs/commands.md](docs/commands.md).
 ## Where to go next
 
 - [The recipe in detail](docs/recipe-detail.md): the eight stages, why each piece is there, and why language data is not register-filtered.
-- [Rebuild v0.0.5](docs/rebuild-v0.0.5.md): what reproduces exactly, and the steps in order.
+- [Rebuild v0.0.5](docs/rebuild-v0.0.5.md): what reproduces exactly, the steps in order, and the released voice on the untouched base.
 - [Where the data starts](docs/data-provenance.md): the three sets, and what can and cannot be re-selected.
 - [Commands, in order](docs/commands.md): every stage, the model downloads, and what each stage records.
 - [The release gate](docs/release-gate.md): the tests a candidate must pass, and the owner's listen.
 - [Measuring](docs/measuring.md): scoring saved checkpoints, and the story render checks.
 - [Building on the 0.6B base](docs/building-on-0.6b.md): the 0.6B build, and full fine-tuning on a 12 GB card.
+- [Keeping the other languages](docs/other-languages.md): training each language under its own id, off by default.
 - [Open items](docs/open-items.md): what is still a table, not code.
 - [The clean room](docs/clean-room.md): the rule before every commit, and what was checked.
 

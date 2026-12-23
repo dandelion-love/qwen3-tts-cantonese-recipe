@@ -94,6 +94,90 @@ class Profiles(unittest.TestCase):
         self.assertIn("build_gguf_runtime.sh builds", r.stderr)
 
 
+class Languages(unittest.TestCase):
+    """[train.languages] and replay_share through run --profile: the shipped lines, uncommented."""
+    setUp, config = Profiles.setUp, Profiles.config
+    LINES = ("replay_share = 0.15", "[train.languages]", "names = {", "copy = {", 'train = ["chinese"]',
+             'primary_language = "chinese"', "primary_untagged_share = 0.25")
+
+    def on(self, pin=None):
+        def edit(text):
+            for x in self.LINES:
+                self.assertEqual(text.count("# " + x), 1, x)
+                text = text.replace("# " + x, x)
+            return text.replace('runtime_pin = "', f'replay_sha256 = "{pin}"\nruntime_pin = "', 1) if pin else text
+        return self.config(edit)
+
+    def replay(self):
+        f = self.dir / "replay.jsonl"
+        f.write_text('{"language": "cmn"}\n', encoding="utf-8")
+        return f
+
+    def dry(self, cfg, **env):
+        return run("run", "--profile", "1_7b", "--dry-run", "--config", str(cfg), env=env)
+
+    def test_off_no_command_names_a_language(self):
+        out = run("run", "--profile", "1_7b", "--dry-run").stdout
+        self.assertIn("--init_model_path", out)
+        self.assertNotIn("--language_plan", out)
+        self.assertNotIn("--replay", out)
+        self.assertNotIn("languages.py", out)
+
+    def test_on_both_phases_and_the_check_get_the_plan(self):
+        r = self.dry(self.on("record"), REPLAY_SET=str(self.replay()), RECIPE_WORK=str(self.dir / "work"))
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+        stages = dict(zip(*[iter(re.split(r"^=== (\S+).*\n", r.stdout, flags=re.M)[1:])] * 2))
+        for stage in ("train-lang", "train-spk"):
+            cmd = stages[stage]
+            self.assertRegex(cmd, r"--language_plan \S*language-plan.json")
+            self.assertRegex(cmd, r"--replay_jsonl \S*replay.jsonl\S* --replay_share 0.15")
+        self.assertRegex(stages["check"], r"languages\.py \S*language-plan.json")
+        self.assertFalse((self.dir / "work").exists(), "a dry run writes nothing")
+
+    def test_an_unpinned_or_changed_replay_set_is_refused_by_name(self):
+        f = self.replay()
+        r = self.dry(self.on(), REPLAY_SET=str(f))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("unpinned: replay_sha256", r.stderr)
+        r = self.dry(self.on("0" * 64), REPLAY_SET=str(f))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("pins.replay_sha256 is " + "0" * 64, r.stderr)
+        r = self.dry(self.on(hashlib.sha256(f.read_bytes()).hexdigest()), REPLAY_SET=str(f))
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+
+    def test_the_tokenizer_copy_is_asked_for_in_both_phases(self):
+        on = self.config(lambda t: t.replace("copy_speech_tokenizer = false", "copy_speech_tokenizer = true"))
+        for cfg, n in ((RECIPE.with_name("recipe.toml"), 0), (on, 2)):
+            r = self.dry(cfg)
+            self.assertEqual((r.returncode, r.stdout.count("--copy_speech_tokenizer")), (0, n), r.stderr[-2000:])
+
+    def test_a_share_without_a_plan_is_refused(self):
+        cfg = self.config(lambda t: t.replace("# replay_share = 0.15", "replay_share = 0.15"))
+        r = run("train-lang", "--dry-run", "--config", str(cfg))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("needs a [train.languages] table", r.stderr)
+
+    def test_the_speaker_phase_takes_the_language_phases_plan(self):
+        r = recipe.Recipe(self.on(), dry=False)
+        r.paths["work"] = str(self.dir / "work")
+        rec = self.dir / "work" / "records" / "train-lang.json"
+        rec.parent.mkdir(parents=True)
+        recipe.same_languages(r)                                    # no record yet: nothing to compare
+        rec.write_text(json.dumps({"languages": {"plan": r.cfg["train"]["languages"]}}), encoding="utf-8")
+        recipe.same_languages(r)
+        for was in ({}, {"languages": {"plan": {}}}):
+            rec.write_text(json.dumps(was), encoding="utf-8")
+            with self.assertRaisesRegex(SystemExit, "both phases take the same plan"):
+                recipe.stage_train_spk(r)
+        off = recipe.Recipe(RECIPE.with_name("recipe.toml"), dry=False)
+        off.paths["work"] = r.paths["work"]
+        rec.write_text(json.dumps({"languages": {"plan": {}}}), encoding="utf-8")
+        with self.assertRaisesRegex(SystemExit, "both phases take the same plan"):
+            recipe.stage_train_spk(off)
+        rec.write_text("{}", encoding="utf-8")
+        recipe.same_languages(off)
+
+
 class Verify(unittest.TestCase):
     """verify against a made-up build: SHA256SUMS and stage records written by hand."""
     def setUp(self):

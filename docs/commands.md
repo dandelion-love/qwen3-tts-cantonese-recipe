@@ -41,6 +41,10 @@ Or all of them in one command, which also verifies the result: `python recipe.py
 
 Add `--dry-run` to any stage to print what it would run. Every stage writes `$RECIPE_WORK/records/<stage>.json` (commands, data sha256, MLflow run id, this repository's commit) and logs to `$RECIPE_WORK/logs/`. Those records ship with any weights this recipe produces.
 
+## What an export holds
+
+Each phase writes a whole model to `train/<phase>/final_merged`. Its `speech_tokenizer` is a link to the base model's folder, because no phase changes it and a copy is 682 MB. So keep `TTS_BASE_MODEL` where it is while you use an export. To move an export to another machine, copy it with links followed (`cp -rL`, `rsync -L`): `hf upload` and other tools that skip links to folders leave the tokenizer out without saying so. On a filesystem without links the trainer refuses before it starts; `copy_speech_tokenizer = true` in `[train]` writes a real copy into each export instead.
+
 ## Fetch the models once
 
 They are not downloaded by the stages:
@@ -92,3 +96,11 @@ released. `verify` reports its talkers as "not recorded" until they are.
 | `convert`'s Q4_0 step | 20 s (CPU) | `requant-check` on the published 1.7B q8_0 talker, under WSL |
 
 The other stages have not been timed one by one.
+
+## Render languages
+
+`src/gguf_backend.py` takes each of the ten languages Qwen3-TTS has an id for, by name or code: Chinese `zh`, English
+`en`, Japanese `ja`, Korean `ko`, German `de`, French `fr`, Russian `ru`, Spanish `es`, Italian `it`, Portuguese `pt`.
+`chinese`, `cantonese`, `zh` and `yue` all send `zh`, which v0.0.5 reads as Cantonese. Any other name is refused with the
+list, and so are `cmn` and `mandarin`, because v0.0.5 would read them back as Cantonese. Accepting a name says nothing
+about how well a checkpoint speaks that language. `python src/test_gguf_language.py` checks all of this without a model.

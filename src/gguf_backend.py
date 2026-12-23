@@ -390,7 +390,8 @@ def source_fingerprint(checkpoint: Path, content: bool = True) -> dict:
         from GCS). One cache entry, two different models, and `source` was recorded but
         never compared. The path is now part of the identity.
       * ONLY THE TOP LEVEL WAS COUNTED. `glob` missed `lora_adapter/` and
-        `speech_tokenizer/`, so a changed tokenizer or adapter was invisible.
+        `speech_tokenizer/`, so a changed tokenizer or adapter was invisible. The walk
+        follows links: a trained export's `speech_tokenizer/` is one, and `rglob` skips it.
 
     mtime is gone entirely, not merely demoted: it is not derived from content, so it is
     equal for things that differ and differs for things that are equal. See the note
@@ -399,7 +400,8 @@ def source_fingerprint(checkpoint: Path, content: bool = True) -> dict:
     Pass content=False for the cheap shape only -- used by the self-test to show what
     the old rule would have concluded.
     """
-    files = sorted(checkpoint.rglob("*.safetensors"))
+    files = sorted(Path(d) / n for d, _, names in os.walk(checkpoint, followlinks=True)
+                   for n in names if n.endswith(".safetensors"))
     entries = []
     for f in files:
         try:
@@ -556,8 +558,9 @@ def render(gguf_dir: str | Path, text: str, *, speaker: str | None = None,
         cmd += ["--top-p", str(top_p)]
     if max_tokens is not None:
         cmd += ["--max-tokens", str(max_tokens)]
-    if language:
-        cmd += ["-l", language]
+    code = language_code(language)
+    if code:
+        cmd += ["-l", code]
     # flags assembled by GGUFModel (speaker / reference / sampler)
     cmd += list(_extra or [])
 
@@ -719,6 +722,14 @@ def _self_test() -> int:
         check("a changed tokenizer alone is a miss, top-level weights equal",
               source_fingerprint(a) != fa2 and _v1(a) == v1_after)
 
+        # The trainer links an export's tokenizer to the base's folder. The link must read as the folder does.
+        real, linked = root / "tokenizer", source_fingerprint(a)
+        (a / "speech_tokenizer").rename(real)
+        without = source_fingerprint(a)
+        (a / "speech_tokenizer").symlink_to(real, target_is_directory=True)
+        check("a linked speech_tokenizer reads as the folder itself", source_fingerprint(a) == linked)
+        check("...and the check sees one that is missing", without != linked and without["n_files"] == 1)
+
         # Two roots, one basename -- /mnt/d/... and /home/... both held
         # `exp021-b4-spk-1ep-voiced`. `source` was recorded but never compared.
         c = root / "otherRoot" / "armA" / "final_merged"
@@ -806,9 +817,58 @@ _SAMPLER_MAP = {
     "max_new_tokens": "--max-tokens",
     "seed": "--seed",
 }
-# `-l` takes an ISO-ish code; the PyTorch path is called with "chinese". Cantonese
-# has no code of its own here -- it comes from the baked speaker, not the flag.
-_LANG_MAP = {"chinese": "zh", "cantonese": "zh", "english": "en", "auto": "auto"}
+# `-l` takes a two-letter code; the PyTorch path is called with "chinese". Every language the
+# renderer has an id for, by name and by code. Cantonese has no id of its own in Qwen3-TTS: it is
+# sent as zh, and the checkpoint decides whether zh is read as Cantonese or as Mandarin.
+_LANG_MAP = {
+    "auto": "auto",
+    "chinese": "zh", "zh": "zh",
+    "cantonese": "zh", "yue": "zh",
+    "english": "en", "en": "en",
+    "japanese": "ja", "ja": "ja",
+    "korean": "ko", "ko": "ko",
+    "german": "de", "de": "de",
+    "french": "fr", "fr": "fr",
+    "russian": "ru", "ru": "ru",
+    "spanish": "es", "es": "es",
+    "italian": "it", "it": "it",
+    "portuguese": "pt", "pt": "pt",
+}
+# Names of a language this path cannot promise. A Cantonese release reads zh as Cantonese, so a
+# request for Mandarin sent as zh would come back in the wrong language with no message.
+_LANG_NO_CODE = ("cmn", "mandarin")
+
+
+class LanguageRefused(ValueError):
+    """A language name this backend cannot send, refused before anything renders."""
+
+
+def language_code(language) -> str | None:
+    """The renderer's `-l` code for a language name or code. None means no language was asked for: no flag is sent
+    and the renderer writes no language id. A name outside `_LANG_MAP` raises: it used to be dropped, so a request
+    for Japanese rendered with no language id and nothing said so."""
+    if language is None:
+        return None
+    name = str(language).strip().lower()
+    if name in _LANG_NO_CODE:
+        raise LanguageRefused(
+            f"refusing language {language!r}: there is no code for Mandarin alone. The renderer's only Chinese code is "
+            f"zh, and a Cantonese release (v0.0.5 is one) reads zh as Cantonese, so this would come back as "
+            f"Cantonese. Pass 'chinese' to send zh knowingly")
+    if name not in _LANG_MAP:
+        raise LanguageRefused(f"unknown language {language!r}; accepted: {', '.join(_LANG_MAP)}")
+    return _LANG_MAP[name]
+
+
+def _one_language(language):
+    """The one language of a call. A batch renders in one language (`-l` is fixed for the call), so a list naming
+    two is refused; it used to render every line in the first."""
+    if not isinstance(language, (list, tuple)):
+        return language
+    if len({language_code(v) for v in language}) > 1:
+        raise LanguageRefused("one language per call; this batch asks for "
+                              + ", ".join(sorted({str(v) for v in language})))
+    return language[0]
 
 
 class GGUFModel:
@@ -1008,7 +1068,7 @@ class GGUFModel:
 
     def _render_many(self, texts, language, extra: list[str], kw: dict):
         import numpy as np
-        lang = _LANG_MAP.get(str(language).lower(), None)
+        lang = language_code(language)
         startup = list(extra) + self._startup_flags(kw)
         if lang:
             startup += ["-l", lang]
@@ -1037,19 +1097,19 @@ class GGUFModel:
 
     def generate_custom_voice(self, *, text, speaker, language, **kw):
         spk = speaker[0] if isinstance(speaker, (list, tuple)) else speaker
-        lang = language[0] if isinstance(language, (list, tuple)) else language
+        lang = _one_language(language)
         return self._render_many(text, lang, ["--speaker", str(spk)], kw)
 
     def generate_voice_design(self, *, text, instruct, language, **kw):
         """A VoiceDesign checkpoint: the voice comes from a text description (qwen3-tts-cli --instruction)."""
         ins = instruct[0] if isinstance(instruct, (list, tuple)) else instruct
-        lang = language[0] if isinstance(language, (list, tuple)) else language
+        lang = _one_language(language)
         return self._render_many(text, lang, ["--instruction", str(ins)], kw)
 
     def generate_voice_clone(self, *, text, language, ref_audio, ref_text, **kw):
         ra = ref_audio[0] if isinstance(ref_audio, (list, tuple)) else ref_audio
         rt = ref_text[0] if isinstance(ref_text, (list, tuple)) else ref_text
-        lang = language[0] if isinstance(language, (list, tuple)) else language
+        lang = _one_language(language)
         extra = ["-r", str(ra)] + (["--reference-text", str(rt)] if rt else [])
         return self._render_many(text, lang, extra, kw)
 
