@@ -129,6 +129,7 @@ if [ "$1" = --build ]; then
 #!/bin/bash
 echo '--serve ;codes=<path>'
 CLI
+  if [ "${MOCK_MODE:-}" != nolang ]; then echo "echo 'a name the model lists'" >> "$QWEN_TTS_CPP_BUILD/qwen3-tts-cli"; fi
   chmod +x "$QWEN_TTS_CPP_BUILD/qwen3-tts-cli"
   case "${MOCK_MODE:-}" in
     source) printf cccccccccccccccccccccccccccccccccccccccc > "$MOCK_ROOT/head" ;;
@@ -149,7 +150,7 @@ assert stamp['ggml_commit'] == 'b' * 40
 assert stamp['version'] == 1
 assert stamp['patches_built']['a.patch'] == hashlib.sha256(b'patch').hexdigest()
 CHECK
-for mode in fail source patch; do
+for mode in fail source patch nolang; do
   printf aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa > "$root/head"
   printf patch > "$root/repo/external/qwen3-tts-cpp/patches/a.patch"
   printf stale > "$stamp"

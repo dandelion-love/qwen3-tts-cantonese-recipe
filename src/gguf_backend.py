@@ -131,6 +131,7 @@ driven from WSL needs its DLLs on PATH and buys nothing over the native Linux bi
 """
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import os
@@ -558,7 +559,7 @@ def render(gguf_dir: str | Path, text: str, *, speaker: str | None = None,
         cmd += ["--top-p", str(top_p)]
     if max_tokens is not None:
         cmd += ["--max-tokens", str(max_tokens)]
-    code = language_code(language)
+    code = language_code(language, gguf_dir)
     if code:
         cmd += ["-l", code]
     # flags assembled by GGUFModel (speaker / reference / sampler)
@@ -817,9 +818,9 @@ _SAMPLER_MAP = {
     "max_new_tokens": "--max-tokens",
     "seed": "--seed",
 }
-# `-l` takes a two-letter code; the PyTorch path is called with "chinese". Every language the
-# renderer has an id for, by name and by code. Cantonese has no id of its own in Qwen3-TTS: it is
-# sent as zh, and the checkpoint decides whether zh is read as Cantonese or as Mandarin.
+# `-l` takes a two-letter code; the PyTorch path is called with "chinese". The languages Qwen3-TTS
+# was released with, by name and by code. Cantonese has no row of its own there: it is sent as zh,
+# and the checkpoint decides whether zh is read as Cantonese or as Mandarin.
 _LANG_MAP = {
     "auto": "auto",
     "chinese": "zh", "zh": "zh",
@@ -834,38 +835,136 @@ _LANG_MAP = {
     "italian": "it", "it": "it",
     "portuguese": "pt", "pt": "pt",
 }
-# Names of a language this path cannot promise. A Cantonese release reads zh as Cantonese, so a
-# request for Mandarin sent as zh would come back in the wrong language with no message.
-_LANG_NO_CODE = ("cmn", "mandarin")
+# Mandarin by name. Only the model's own list can promise it, see `language_code`.
+_LANG_MANDARIN = ("cmn", "mandarin")
+_LANG_CANTONESE = ("cantonese", "yue")
+_LANG_NAMES_KEY = "qwen3-tts.codec.language_names"
+_LANG_ROWS_KEY = "qwen3-tts.codec.language_ids"
+# The words the model-languages patch (external/qwen3-tts-cpp/patches/) puts in `--help`. A renderer without them
+# knows the codes in `_LANG_MAP` and no other name.
+MODEL_LANGUAGES_MARKER = "a name the model lists"
 
 
 class LanguageRefused(ValueError):
     """A language name this backend cannot send, refused before anything renders."""
 
 
-def language_code(language) -> str | None:
-    """The renderer's `-l` code for a language name or code. None means no language was asked for: no flag is sent
-    and the renderer writes no language id. A name outside `_LANG_MAP` raises: it used to be dropped, so a request
-    for Japanese rendered with no language id and nothing said so."""
+@functools.lru_cache(maxsize=None)
+def _cli_takes_model_languages(cli: str) -> bool:
+    try:
+        p = subprocess.run([cli, "--help"], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return MODEL_LANGUAGES_MARKER in p.stdout + p.stderr
+
+
+def model_languages_supported() -> bool:
+    """Does the built CLI look a language up in the model's own list?"""
+    return _cli_takes_model_languages(str(CLI_BIN))
+
+
+def _gguf_values(path: Path, wanted: set) -> dict:
+    """The values of the `wanted` keys of a GGUF file, reading no further than the last of them. gguf.GGUFReader
+    indexes the whole vocabulary first, which takes 4 s on a talker."""
+    size = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}     # bytes per value type
+    signed, string, array = (1, 3, 5, 11), 8, 9
+    out: dict = {}
+    with open(path, "rb") as f:
+        def take(n):
+            b = f.read(n)
+            if len(b) != n:
+                raise ValueError("the file is cut short")
+            return b
+
+        def number(kind=10):
+            return int.from_bytes(take(size[kind]), "little", signed=kind in signed)
+
+        def value(kind):
+            if kind == string:
+                return take(number()).decode("utf-8", "replace")
+            if kind == array:
+                item, n = number(4), number()
+                return [value(item) for _ in range(n)]
+            return number(kind)
+
+        if take(4) != b"GGUF":
+            raise ValueError("not a GGUF file")
+        number(4), number()                             # version, tensor count
+        for _ in range(number()):
+            key = value(string)
+            got = value(number(4))
+            if key in wanted:
+                out[key] = got
+                if len(out) == len(wanted):
+                    break
+    return out
+
+
+def model_languages(gguf_dir: str | Path) -> dict[str, int]:
+    """{language name: codec row}, as the talker in `gguf_dir` lists them: the converter copies config.json's
+    `codec_language_id` into the file. Empty when the file has no such list, or there is no talker to ask."""
+    talkers = sorted(Path(gguf_dir).glob(f"{TALKER_PREFIX}*.gguf"))
+    if not talkers:
+        return {}
+    if len(talkers) > 1:
+        raise LanguageRefused(f"{gguf_dir} holds {len(talkers)} talkers, so which languages it has is not known")
+    try:
+        got = _gguf_values(talkers[0], {_LANG_NAMES_KEY, _LANG_ROWS_KEY})
+        if not got:
+            return {}
+        names, rows = got[_LANG_NAMES_KEY], got[_LANG_ROWS_KEY]
+        if len(names) != len(rows):
+            raise ValueError(f"{len(names)} names for {len(rows)} rows")
+        return {n.strip().lower(): r for n, r in zip(names, rows)}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        raise LanguageRefused(f"cannot read which languages {talkers[0].name} has ({type(e).__name__}: {e})") from e
+
+
+def language_code(language, gguf_dir: str | Path | None = None) -> str | None:
+    """The renderer's `-l` value for a language name or code, in the model in `gguf_dir`. None means no language was
+    asked for: no flag is sent and the renderer writes no language id. A name neither `_LANG_MAP` nor the model has
+    raises: it used to be dropped, so a request for Japanese rendered with no language id and nothing said so.
+
+    The model decides about Mandarin and Cantonese. The released models have one Chinese row, zh, which a Cantonese
+    release reads as Cantonese, so `cmn` is refused there. A model that lists Mandarin on a row of its own is asked
+    for it by the name it lists. Any other name a model lists is sent as it is."""
     if language is None:
         return None
     name = str(language).strip().lower()
-    if name in _LANG_NO_CODE:
+    if name in _LANG_MAP and name not in _LANG_CANTONESE:
+        return _LANG_MAP[name]
+
+    rows = model_languages(gguf_dir) if gguf_dir is not None else {}
+    same = next((g for g in (_LANG_CANTONESE, _LANG_MANDARIN) if name in g), (name,))
+    listed = next((n for n in (name, *same) if n in rows), None)
+    has = ("it lists " + ", ".join(f"{n} on row {r}" for n, r in rows.items()) if rows else
+           "it lists no languages" if gguf_dir is not None else "no model was given to ask")
+    if name in _LANG_CANTONESE:
+        if listed is None or rows[listed] == rows.get("chinese"):
+            return _LANG_MAP[name]
+    elif name in _LANG_MANDARIN:
+        cantonese = next((rows[n] for n in (*_LANG_CANTONESE, "chinese") if n in rows), None)
+        if listed is None or rows[listed] == cantonese:
+            raise LanguageRefused(
+                f"refusing language {language!r}: this model has no row for Mandarin alone ({has}). A Cantonese "
+                f"release (v0.0.5 is one) reads zh as Cantonese, so this would come back as Cantonese. Pass "
+                f"'chinese' to send zh knowingly")
+    elif listed is None:
+        raise LanguageRefused(f"unknown language {language!r}; accepted: {', '.join(_LANG_MAP)}"
+                              + (f"; of this model, {has}" if rows else ""))
+    if not model_languages_supported():
         raise LanguageRefused(
-            f"refusing language {language!r}: there is no code for Mandarin alone. The renderer's only Chinese code is "
-            f"zh, and a Cantonese release (v0.0.5 is one) reads zh as Cantonese, so this would come back as "
-            f"Cantonese. Pass 'chinese' to send zh knowingly")
-    if name not in _LANG_MAP:
-        raise LanguageRefused(f"unknown language {language!r}; accepted: {', '.join(_LANG_MAP)}")
-    return _LANG_MAP[name]
+            f"refusing language {language!r}: this model has it on row {rows[listed]}, but the renderer at {CLI_BIN} "
+            f"was built without the model-languages patch and cannot ask for it. Rebuild it with build_gguf_runtime.sh")
+    return listed
 
 
-def _one_language(language):
+def _one_language(language, gguf_dir: str | Path | None = None):
     """The one language of a call. A batch renders in one language (`-l` is fixed for the call), so a list naming
     two is refused; it used to render every line in the first."""
     if not isinstance(language, (list, tuple)):
         return language
-    if len({language_code(v) for v in language}) > 1:
+    if len({language_code(v, gguf_dir) for v in language}) > 1:
         raise LanguageRefused("one language per call; this batch asks for "
                               + ", ".join(sorted({str(v) for v in language})))
     return language[0]
@@ -1068,7 +1167,7 @@ class GGUFModel:
 
     def _render_many(self, texts, language, extra: list[str], kw: dict):
         import numpy as np
-        lang = language_code(language)
+        lang = language_code(language, self.dir)
         startup = list(extra) + self._startup_flags(kw)
         if lang:
             startup += ["-l", lang]
@@ -1097,19 +1196,19 @@ class GGUFModel:
 
     def generate_custom_voice(self, *, text, speaker, language, **kw):
         spk = speaker[0] if isinstance(speaker, (list, tuple)) else speaker
-        lang = _one_language(language)
+        lang = _one_language(language, self.dir)
         return self._render_many(text, lang, ["--speaker", str(spk)], kw)
 
     def generate_voice_design(self, *, text, instruct, language, **kw):
         """A VoiceDesign checkpoint: the voice comes from a text description (qwen3-tts-cli --instruction)."""
         ins = instruct[0] if isinstance(instruct, (list, tuple)) else instruct
-        lang = _one_language(language)
+        lang = _one_language(language, self.dir)
         return self._render_many(text, lang, ["--instruction", str(ins)], kw)
 
     def generate_voice_clone(self, *, text, language, ref_audio, ref_text, **kw):
         ra = ref_audio[0] if isinstance(ref_audio, (list, tuple)) else ref_audio
         rt = ref_text[0] if isinstance(ref_text, (list, tuple)) else ref_text
-        lang = _one_language(language)
+        lang = _one_language(language, self.dir)
         extra = ["-r", str(ra)] + (["--reference-text", str(rt)] if rt else [])
         return self._render_many(text, lang, extra, kw)
 

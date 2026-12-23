@@ -1,0 +1,271 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+Date: Tue, 22 Dec 2026 17:40:00 -0700
+Subject: [PATCH] Take languages from the model's own list
+
+The converter writes config.json's codec_language_id into the GGUF as
+qwen3-tts.codec.language_names and qwen3-tts.codec.language_ids, and nothing
+read them: --language took ten names compiled into main.cpp. A fine-tune that
+adds a language, or gives one a row of its own, could not be asked for it.
+
+--language now takes any name the loaded model lists and sends that name's row.
+The two-letter codes stand for the ten names as before. A model without a list
+gets the ten rows that were compiled in, so an older file renders as it did.
+
+The name can only be resolved once the model is loaded, so an unknown one is
+refused after the load and before anything is generated: exit 1, naming what the
+model does list, and in resident mode before "Resident: ready". A list that does
+not make sense (names without rows, a row outside the table, one name on two
+rows) refuses every language asked for by name; "auto" needs no list. The row
+used is printed to stderr as "Language: <name> (row <n>)".
+---
+ src/main.cpp                                    | 30 ++++++-------
+ src/pipeline/pipeline_models.cpp                | 56 +++++++++++++++++++++++++
+ src/qwen3_tts.h                                 | 10 ++++-
+ src/transformer/transformer_loader_metadata.cpp | 49 ++++++++++++++++++++++
+ src/tts_transformer.h                           |  6 +++
+ 5 files changed, 133 insertions(+), 18 deletions(-)
+
+diff --git a/src/main.cpp b/src/main.cpp
+index a98fa66..93bab54 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -433,7 +433,8 @@ void print_usage(const char * program) {
+     fprintf(stderr, "  --stream-left-context-sec <s> Streaming decoder left context (default: 2.0)\n");
+     fprintf(stderr, "  --vocoder-left-context-sec <s> ICL vocoder reference context (default: 2.0)\n");
+     fprintf(stderr, "  --repetition-penalty <val> Repetition penalty (default: 1.05)\n");
+-    fprintf(stderr, "  -l, --language <lang>  Language: auto,en,ru,zh,ja,ko,de,fr,es (default: auto)\n");
++    fprintf(stderr, "  -l, --language <lang>  Language: auto, or a name the model lists (default: auto).\n");
++    fprintf(stderr, "                         en,ru,zh,ja,ko,de,fr,es,it,pt stand for english,russian,...\n");
+     fprintf(stderr, "  --instruction <instr>  Style/voice instruction\n");
+     fprintf(stderr, "  --instruct <text>      Voice steering instructions (e.g. \"whispering\")\n");
+     fprintf(stderr, "  -j, --threads <n>      CPU thread count (default: physical cores)\n");
+@@ -466,6 +467,7 @@ int main(int argc, char ** argv) {
+     std::string model_name;
+     std::string tokenizer_model_path;
+     std::string text;
++    std::string language = "auto";
+     std::string output_file = "output.wav";
+     std::string reference_audio;
+     std::string reference_text_file;
+@@ -683,22 +685,8 @@ int main(int argc, char ** argv) {
+                 fprintf(stderr, "Error: missing language value\n");
+                 return 1;
+             }
+-            std::string lang = args[i];
+-            if (lang == "auto")                          params.language_id = -1;
+-            else if (lang == "en" || lang == "english")  params.language_id = 2050;
+-            else if (lang == "ru" || lang == "russian")  params.language_id = 2069;
+-            else if (lang == "zh" || lang == "chinese")  params.language_id = 2055;
+-            else if (lang == "ja" || lang == "japanese")  params.language_id = 2058;
+-            else if (lang == "ko" || lang == "korean")   params.language_id = 2064;
+-            else if (lang == "de" || lang == "german")   params.language_id = 2053;
+-            else if (lang == "fr" || lang == "french")   params.language_id = 2061;
+-            else if (lang == "es" || lang == "spanish")  params.language_id = 2054;
+-            else if (lang == "it" || lang == "italian")  params.language_id = 2070;
+-            else if (lang == "pt" || lang == "portuguese") params.language_id = 2071;
+-            else {
+-                fprintf(stderr, "Error: unknown language '%s'. Supported: auto,en,ru,zh,ja,ko,de,fr,es,it,pt\n", lang.c_str());
+-                return 1;
+-            }
++            // Which row a name means is the model's to say, so this waits for the load.
++            language = args[i];
+         } else if (arg == "--instruction" || arg == "--instruct") {
+             if (++i >= (int) args.size()) {
+                 fprintf(stderr, "Error: missing instruction value\n");
+@@ -906,6 +894,14 @@ int main(int argc, char ** argv) {
+         fprintf(stderr, "Error: %s\n", tts.get_error().c_str());
+         return 1;
+     }
++    std::string language_error;
++    if (!tts.resolve_language(language, params.language_id, language_error)) {
++        fprintf(stderr, "Error: %s\n", language_error.c_str());
++        return 1;
++    }
++    // stream_params copied the parameters before the model could be asked.
++    stream_params.generation.language_id = params.language_id;
++    fprintf(stderr, "  Language: %s (row %d)\n", language.c_str(), params.language_id);
+     
+     // Set progress callback
+     if (bench_server_count == 0 && !serve_stdin) {
+diff --git a/src/pipeline/pipeline_models.cpp b/src/pipeline/pipeline_models.cpp
+index 2b839da..0e4d6e3 100644
+--- a/src/pipeline/pipeline_models.cpp
++++ b/src/pipeline/pipeline_models.cpp
+@@ -454,6 +454,62 @@ std::vector<std::string> Qwen3TTS::get_available_speakers() const {
+     return speakers;
+ }
+ 
++bool Qwen3TTS::resolve_language(const std::string & name, int32_t & language_id, std::string & error) const {
++    static const struct { const char * code; const char * name; int32_t id; } shipped[] = {
++        { "en", "english",    2050 },
++        { "ru", "russian",    2069 },
++        { "zh", "chinese",    2055 },
++        { "ja", "japanese",   2058 },
++        { "ko", "korean",     2064 },
++        { "de", "german",     2053 },
++        { "fr", "french",     2061 },
++        { "es", "spanish",    2054 },
++        { "it", "italian",    2070 },
++        { "pt", "portuguese", 2071 },
++    };
++
++    if (!models_loaded_) {
++        error = "models not loaded";
++        return false;
++    }
++    const std::string key = to_lower(name);
++    if (key == "auto") {
++        language_id = -1;
++        return true;
++    }
++
++    const auto & cfg = transformer_.get_config();
++    if (!cfg.language_list_error.empty()) {
++        error = "cannot use the model's own language list: " + cfg.language_list_error;
++        return false;
++    }
++
++    const bool own_list = !cfg.language_id_map.empty();
++    std::map<std::string, int32_t> rows = cfg.language_id_map;
++    if (!own_list) {
++        for (const auto & s : shipped) {
++            rows[s.name] = s.id;
++        }
++    }
++    auto it = rows.find(key);
++    for (const auto & s : shipped) {
++        if (it == rows.end() && key == s.code) {
++            it = rows.find(s.name);
++        }
++    }
++    if (it != rows.end()) {
++        language_id = it->second;
++        return true;
++    }
++
++    error = own_list ? "this model lists no language '" + name + "'. It lists:"
++                     : "unknown language '" + name + "'. This model carries no list of its own, so the choice is:";
++    for (const auto & r : rows) {
++        error += " " + r.first + " (row " + std::to_string(r.second) + ")";
++    }
++    return false;
++}
++
+ tts_model_capabilities Qwen3TTS::get_model_capabilities() const {
+     tts_model_capabilities caps;
+     caps.loaded = models_loaded_;
+diff --git a/src/qwen3_tts.h b/src/qwen3_tts.h
+index 4829541..55eeef1 100644
+--- a/src/qwen3_tts.h
++++ b/src/qwen3_tts.h
+@@ -59,7 +59,8 @@ struct tts_params {
+     // Repetition penalty for CB0 token generation (HuggingFace style)
+     float repetition_penalty = 1.05f;
+ 
+-    // Language ID for codec (-1=auto, 2050=en, 2069=ru, 2055=zh, 2058=ja, 2064=ko, 2053=de, 2061=fr, 2054=es)
++    // Language ID for codec (-1=auto, 2050=en, 2069=ru, 2055=zh, 2058=ja, 2064=ko, 2053=de, 2061=fr, 2054=es).
++    // Qwen3TTS::resolve_language() gives the ID of a name in the loaded model.
+     int32_t language_id = -1;
+ 
+     // Optional style/voice instruction
+@@ -304,6 +305,13 @@ public:
+     // Returns normalized (lowercase) speaker keys; empty for non-CustomVoice models.
+     std::vector<std::string> get_available_speakers() const;
+ 
++    // Turn a language name into the language_id of the currently loaded model. The
++    // model's own list decides; a model without one gets the ten languages Qwen3-TTS
++    // shipped with. Two-letter codes (en, zh, ...) stand for the ten names, unless the
++    // model lists the code itself. "auto" is -1. Returns false, with the reason and the
++    // accepted names in `error`, for a language the model does not have.
++    bool resolve_language(const std::string & name, int32_t & language_id, std::string & error) const;
++
+     // Return feature flags for the currently loaded model.
+     tts_model_capabilities get_model_capabilities() const;
+     
+diff --git a/src/transformer/transformer_loader_metadata.cpp b/src/transformer/transformer_loader_metadata.cpp
+index f084acc..5152765 100644
+--- a/src/transformer/transformer_loader_metadata.cpp
++++ b/src/transformer/transformer_loader_metadata.cpp
+@@ -7,6 +7,53 @@
+ 
+ namespace qwen3_tts {
+ 
++// The converter writes config.json's codec_language_id as two arrays, one of names and
++// one of codec rows. They are the only statement of which row holds which language: a
++// fine-tune may add a language, or give a language a row of its own.
++static void parse_language_list(struct gguf_context * ctx, tts_transformer_config & cfg) {
++    cfg.language_id_map.clear();
++    cfg.language_list_error.clear();
++
++    const int64_t names_idx = gguf_find_key(ctx, "qwen3-tts.codec.language_names");
++    const int64_t ids_idx = gguf_find_key(ctx, "qwen3-tts.codec.language_ids");
++    if (names_idx < 0 && ids_idx < 0) {
++        return;
++    }
++    const auto fail = [&](const std::string & why) {
++        cfg.language_id_map.clear();
++        cfg.language_list_error = why;
++    };
++    if (names_idx < 0 || ids_idx < 0) {
++        return fail("it has names without rows, or rows without names");
++    }
++    if (gguf_get_kv_type(ctx, names_idx) != GGUF_TYPE_ARRAY ||
++        gguf_get_kv_type(ctx, ids_idx) != GGUF_TYPE_ARRAY ||
++        gguf_get_arr_type(ctx, names_idx) != GGUF_TYPE_STRING ||
++        (gguf_get_arr_type(ctx, ids_idx) != GGUF_TYPE_INT32 &&
++         gguf_get_arr_type(ctx, ids_idx) != GGUF_TYPE_UINT32)) {
++        return fail("it is not an array of names and an array of 32-bit rows");
++    }
++    const size_t n = gguf_get_arr_n(ctx, names_idx);
++    if (n != gguf_get_arr_n(ctx, ids_idx)) {
++        return fail("it has " + std::to_string(n) + " names for " +
++                    std::to_string(gguf_get_arr_n(ctx, ids_idx)) + " rows");
++    }
++    // An out-of-range unsigned row reads as negative here and is refused below.
++    const int32_t * ids = (const int32_t *) gguf_get_arr_data(ctx, ids_idx);
++    for (size_t i = 0; i < n; ++i) {
++        const std::string name = transformer_internal::normalize_speaker_name(
++            gguf_get_arr_str(ctx, names_idx, i));
++        if (name.empty() || ids[i] < 0 || ids[i] >= cfg.codec_vocab_size) {
++            return fail("'" + name + "' is on row " + std::to_string(ids[i]) +
++                        " of a table of " + std::to_string(cfg.codec_vocab_size));
++        }
++        const auto added = cfg.language_id_map.emplace(name, ids[i]);
++        if (!added.second && added.first->second != ids[i]) {
++            return fail("'" + name + "' is listed on two rows");
++        }
++    }
++}
++
+ bool transformer_internal::ops::parse_config(TTSTransformer & self, struct gguf_context * ctx) {
+     auto & impl = self.impl_;
+     auto get_u32_any = [&](std::initializer_list<const char *> keys, int32_t default_val) -> int32_t {
+@@ -347,6 +394,8 @@ bool transformer_internal::ops::parse_config(TTSTransformer & self, struct gguf_
+         }
+     }
+ 
++    parse_language_list(ctx, cfg);
++
+     if (cfg.tts_model_type == "base" && !cfg.speaker_id_map.empty()) {
+         cfg.tts_model_type = "custom_voice";
+         fprintf(stderr, "  TTS model type inferred from speaker metadata: %s\n", cfg.tts_model_type.c_str());
+diff --git a/src/tts_transformer.h b/src/tts_transformer.h
+index 1bc6325..93e69ad 100644
+--- a/src/tts_transformer.h
++++ b/src/tts_transformer.h
+@@ -73,6 +73,12 @@ struct tts_transformer_config {
+     bool has_supports_instruction = false;
+     bool supports_instruction = false;
+     std::map<std::string, int32_t> speaker_id_map;
++
++    // Language name (lower case) -> codec row, as the model file lists them. Empty
++    // when the file carries no list. A list that cannot be read is an error to report
++    // when a language is asked for, not a reason to use somebody else's rows.
++    std::map<std::string, int32_t> language_id_map;
++    std::string language_list_error;
+ };
+ 
+ // Called once per generated, non-thinking audio frame.
+-- 
+2.34.1
+
