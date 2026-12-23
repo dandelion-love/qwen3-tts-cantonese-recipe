@@ -420,6 +420,7 @@ def recipe_flags(t: dict) -> list:
         raise SystemExit("[train].seed is not set: an unseeded build cannot be reproduced (the trainer shuffles and "
                          "initialises LoRA at random without it)")
     flags = [x for k in keys for x in (f"--{k}", t[k])]
+    flags += ["--copy_speech_tokenizer"] if t.get("copy_speech_tokenizer") else []
     return flags + (["--fast_kernels"] if t.get("fast_kernels") else [])   # exploration only
 
 

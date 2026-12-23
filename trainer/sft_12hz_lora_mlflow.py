@@ -8,6 +8,7 @@ import math
 import os
 import shutil
 import subprocess
+import tempfile
 import time
 import torch
 from accelerate import Accelerator
@@ -163,6 +164,56 @@ THE SAME DRAW, WHERE IT CAN BE (resume_position.py). Beside the weights it recor
         shutil.rmtree(keep_dir[0], ignore_errors=True)
     keep_dir[0] = final
     return final
+
+
+SPEECH_TOKENIZER = "speech_tokenizer"
+
+
+def tokenizer_folder(checkpoint):
+    """The real folder behind `checkpoint`'s speech tokenizer, or None if it has none."""
+    path = os.path.join(checkpoint, SPEECH_TOKENIZER)
+    if os.path.islink(path) and not os.path.isdir(path):
+        raise SystemExit(f"{path} is a link to {os.path.realpath(path)}, which is not there. Put that folder back, or "
+                         f"point the link at the base model's {SPEECH_TOKENIZER}")
+    return os.path.realpath(path) if os.path.isdir(path) else None
+
+
+def link_tokenizer(folder, dest):
+    link = os.path.join(dest, SPEECH_TOKENIZER)
+    try:
+        os.symlink(folder, link, target_is_directory=True)
+    except OSError as exc:
+        raise SystemExit(f"cannot link {link} to {folder} ({exc}). Write the exports to a filesystem that has symbolic "
+                         "links, or pass --copy_speech_tokenizer to put a 682 MB copy in every export")
+
+
+def check_tokenizer_link(init, out_root):
+    """Make one link and remove it, before the training starts: an export that fails after it loses the run."""
+    folder = tokenizer_folder(init)
+    if folder is None:
+        return
+    os.makedirs(out_root, exist_ok=True)
+    probe = tempfile.mkdtemp(prefix=".link-check-", dir=out_root)
+    try:
+        link_tokenizer(folder, probe)
+        os.unlink(os.path.join(probe, SPEECH_TOKENIZER))
+    finally:
+        os.rmdir(probe)
+
+
+def start_export(init, dest, copy_tokenizer=False):
+    """An export begins as the files of the checkpoint its phase started from. No phase changes the speech tokenizer
+    (682 MB), so the export links to the one real folder, never to another link, unless `copy_tokenizer`."""
+    there = os.path.join(dest, SPEECH_TOKENIZER)
+    if os.path.islink(there):
+        os.unlink(there)                    # copying through it would write into the folder it points at
+    # A real folder left by an earlier export is brought up to date, as it always was.
+    folder = None if copy_tokenizer or os.path.isdir(there) else tokenizer_folder(init)
+    top = os.path.abspath(init)
+    shutil.copytree(init, dest, dirs_exist_ok=True, ignore=lambda d, names: (
+        [SPEECH_TOKENIZER] if folder and os.path.abspath(d) == top else []))
+    if folder:
+        link_tokenizer(folder, dest)
 
 
 def full_ft_state_dict(module):
@@ -766,6 +817,9 @@ def train():
                         help="Weight on the code-predictor term. 0 trains the talker "
                              "alone, which isolates whether that term is what damages "
                              "generation. Upstream default is 0.3.")
+    parser.add_argument("--copy_speech_tokenizer", action="store_true",
+                        help="Put a real copy of the speech tokenizer (682 MB) in every export. "
+                             "Off: a link to the starting checkpoint's folder.")
     parser.add_argument("--checkpoint_every_epochs", type=int, default=1,
                         help="Write a full merged checkpoint every N epochs. Each is "
                              "~4.3GB for the 1.7B model, so 0 (only final_merged) is "
@@ -928,6 +982,9 @@ def train():
         if args.keep_speaker_encoder:
             parser.error("--keep_speaker_encoder exports a reusable base with NO baked "
                          "voice, so there is nothing for --speakers_from_jsonl to bake")
+
+    if not args.copy_speech_tokenizer:
+        check_tokenizer_link(args.init_model_path, args.output_model_path)
 
     if bool(args.replay_jsonl) != bool(args.replay_share):
         parser.error("--replay_jsonl and --replay_share go together")
@@ -1967,7 +2024,7 @@ def train():
             if accelerator.is_main_process and acct.batches > 0 and want_ckpt:
                 output_dir = os.path.join(args.output_model_path, f"checkpoint-epoch-{epoch}")
                 print(f"Saving full merged checkpoint to: {output_dir}")
-                shutil.copytree(args.init_model_path, output_dir, dirs_exist_ok=True)
+                start_export(args.init_model_path, output_dir, args.copy_speech_tokenizer)
 
                 unwrapped = accelerator.unwrap_model(model)
                 # There is nothing to merge in a full fine-tune: the weights on
@@ -2019,7 +2076,7 @@ def train():
         if accelerator.is_main_process:
             print("\n=== Creating final_merged folder ===")
             final_dir = os.path.join(args.output_model_path, "final_merged")
-            shutil.copytree(args.init_model_path, final_dir, dirs_exist_ok=True)
+            start_export(args.init_model_path, final_dir, args.copy_speech_tokenizer)
 
             unwrapped = accelerator.unwrap_model(model)
             if args.full_ft:

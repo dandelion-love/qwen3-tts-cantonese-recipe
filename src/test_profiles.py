@@ -145,6 +145,12 @@ class Languages(unittest.TestCase):
         r = self.dry(self.on(hashlib.sha256(f.read_bytes()).hexdigest()), REPLAY_SET=str(f))
         self.assertEqual(r.returncode, 0, r.stderr[-2000:])
 
+    def test_the_tokenizer_copy_is_asked_for_in_both_phases(self):
+        on = self.config(lambda t: t.replace("copy_speech_tokenizer = false", "copy_speech_tokenizer = true"))
+        for cfg, n in ((RECIPE.with_name("recipe.toml"), 0), (on, 2)):
+            r = self.dry(cfg)
+            self.assertEqual((r.returncode, r.stdout.count("--copy_speech_tokenizer")), (0, n), r.stderr[-2000:])
+
     def test_a_share_without_a_plan_is_refused(self):
         cfg = self.config(lambda t: t.replace("# replay_share = 0.15", "replay_share = 0.15"))
         r = run("train-lang", "--dry-run", "--config", str(cfg))

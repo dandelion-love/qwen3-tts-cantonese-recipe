@@ -558,6 +558,18 @@ class RoundTrip(Work):
         self.assertEqual(renderer_prompt(self.dir / "lang/final_merged", self.voice_rows[0], "cmn").size(0),
                          renderer_prompt(self.dir / "lang/final_merged", self.voice_rows[0], "chinese").size(0))
 
+    def test_every_export_links_to_the_one_speech_tokenizer(self):
+        """Both phases' exports link to the base's own folder, not to each other's. The second phase loaded through the
+        first one's link, and qwen_tts is handed a folder it can read."""
+        real = os.path.realpath(self.base / "speech_tokenizer")
+        for export in ("lang/checkpoint-epoch-0", "lang/final_merged", "spk/final_merged"):
+            link = self.dir / export / "speech_tokenizer"
+            self.assertEqual(os.readlink(link), real)
+        with mock.patch.object(StubTokenizer, "from_pretrained", side_effect=lambda d, *a, **k: (
+                json.loads((Path(d) / "config.json").read_text()), StubTokenizer())[1]) as loaded:
+            renderer_prompt(self.dir / "lang/final_merged", self.voice_rows[0], "cmn")
+        self.assertEqual(Path(loaded.call_args[0][0]), self.dir / "lang/final_merged/speech_tokenizer")
+
     def test_the_baked_voice_leaves_the_replay_rows_out(self):
         """Row 3000 is the mean over the voice's own six clips, although other speakers' rows trained beside them."""
         sd = load_file(self.dir / "lang/final_merged/model.safetensors")
@@ -869,7 +881,11 @@ class FullFineTune(Work):
         cfg = json.loads((small / "config.json").read_text())
         (small / "config.json").write_text(json.dumps({**cfg, "tts_model_size": "0b6"}))
         for kind, args in (("lora", ()), ("full", ("--full_ft", "--freeze_text_embedding", *FULL[0][2]))):
-            trainer(self.dir / f"small-{kind}", small, self.rows, *args, plan=PLAN)
+            trainer(self.dir / f"small-{kind}", small, self.rows, *args, "--copy_speech_tokenizer",
+                    "--checkpoint_every_epochs", 1, plan=PLAN)
+            for export in ("checkpoint-epoch-0", "final_merged"):
+                copied = self.dir / f"small-{kind}" / export / "speech_tokenizer"
+                self.assertTrue(copied.is_dir() and not copied.is_symlink(), "--copy_speech_tokenizer")
             out = json.loads((self.dir / f"small-{kind}" / "final_merged" / "config.json").read_text())
             self.assertEqual((out["tts_model_size"], out["talker_config"]["codec_language_id"]["cmn"]), ("0b6", 2087))
             self.assertEqual(self.changed_languages(weights(self.dir / f"small-{kind}")[TABLE]), [2055])

@@ -390,7 +390,8 @@ def source_fingerprint(checkpoint: Path, content: bool = True) -> dict:
         from GCS). One cache entry, two different models, and `source` was recorded but
         never compared. The path is now part of the identity.
       * ONLY THE TOP LEVEL WAS COUNTED. `glob` missed `lora_adapter/` and
-        `speech_tokenizer/`, so a changed tokenizer or adapter was invisible.
+        `speech_tokenizer/`, so a changed tokenizer or adapter was invisible. The walk
+        follows links: a trained export's `speech_tokenizer/` is one, and `rglob` skips it.
 
     mtime is gone entirely, not merely demoted: it is not derived from content, so it is
     equal for things that differ and differs for things that are equal. See the note
@@ -399,7 +400,8 @@ def source_fingerprint(checkpoint: Path, content: bool = True) -> dict:
     Pass content=False for the cheap shape only -- used by the self-test to show what
     the old rule would have concluded.
     """
-    files = sorted(checkpoint.rglob("*.safetensors"))
+    files = sorted(Path(d) / n for d, _, names in os.walk(checkpoint, followlinks=True)
+                   for n in names if n.endswith(".safetensors"))
     entries = []
     for f in files:
         try:
@@ -718,6 +720,14 @@ def _self_test() -> int:
         (a / "speech_tokenizer" / "model.safetensors").write_bytes(bytes([187]) * 512)
         check("a changed tokenizer alone is a miss, top-level weights equal",
               source_fingerprint(a) != fa2 and _v1(a) == v1_after)
+
+        # The trainer links an export's tokenizer to the base's folder. The link must read as the folder does.
+        real, linked = root / "tokenizer", source_fingerprint(a)
+        (a / "speech_tokenizer").rename(real)
+        without = source_fingerprint(a)
+        (a / "speech_tokenizer").symlink_to(real, target_is_directory=True)
+        check("a linked speech_tokenizer reads as the folder itself", source_fingerprint(a) == linked)
+        check("...and the check sees one that is missing", without != linked and without["n_files"] == 1)
 
         # Two roots, one basename -- /mnt/d/... and /home/... both held
         # `exp021-b4-spk-1ep-voiced`. `source` was recorded but never compared.
