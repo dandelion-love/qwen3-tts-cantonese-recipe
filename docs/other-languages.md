@@ -29,15 +29,22 @@ python trainer/train_language_rows.py train --start MODEL --language_plan plan.j
 python trainer/train_language_rows.py export --start MODEL --run RUN --step 200 --out MODEL2
 ```
 
-- **The clips** are the public base's own Mandarin in the same voice, in the trainer's row format with `"language": "cmn"`. The base has not forgotten it, and its speech keeps the voice out of the question. Check each clip by reading it back and by which Chinese is spoken in it.
-- **Keep the first frames of each clip.** The base usually starts a clip with a few frames of near silence: 4 in the middle case, up to 15. Silence cut off the sound file must stay in `audio_codes`. On 640 clips, 590 of them cut this way, the row spoke Mandarin but often lost the first character of a sentence. The same clips left whole and trained with the same settings gave a row that keeps it (table below). No speech had been cut off, only near silence: the voice still began 0.12 to 0.19 s into every cut clip. With the text fed as the renderers feed it, the base gives the first two codes of such a cut clip almost no chance, a loss of 21 each, against 0.3 and 0.1 on the same clips whole.
-- **Let the trainer check that.** `--opening_frames 2` logs the loss of the first two frames of the held-out clips, and `--max_opening_loss 3` refuses the clips before the first step if it is higher. In the trainer's own layout it was 22.8 on the cut clips and 0.47 on the whole ones. Only the held-out clips are checked, so make the training clips the same way. After a refusal the run folder is kept for the clips it refused: mend both sets, then give a new `--out` or delete the folder.
+Before you start:
+
+1. **MODEL** is a finished merged model. Step 4 of [Rebuild v0.0.5](rebuild-v0.0.5.md) builds the released one.
+2. **The clips** are the public base's own Mandarin in the same voice. [Build the voice on the untouched base](rebuild-v0.0.5.md#the-released-voice-on-the-untouched-base) and have it read your sentences as `chinese`. The base has not forgotten Mandarin, and its speech keeps the voice out of the question. Check each clip by reading it back and by which Chinese is spoken in it.
+3. **Turn the untrimmed sound into tokens.** `render()` in `src/gguf_backend.py` trims the edges unless you pass `max_edge_silence=None`. Then `Qwen3TTSTokenizer.from_pretrained("Qwen/Qwen3-TTS-Tokenizer-12Hz").encode([FILE]).audio_codes[0].tolist()` gives the codes. Do not run the recipe's `cleanup` on these clips: it cuts off their quiet start.
+4. **Each clip is one line** of `train.jsonl` or `dev.jsonl`: a JSON object with `text`, `language` (here `"cmn"`) and `audio_codes`, a list that has 16 codes for each frame of 0.08 s. `dev.jsonl` holds clips that never train, with other texts.
+5. **To hear MODEL2**, convert it with `python src/gguf_backend.py --convert MODEL2 --key NAME` and ask for `cmn` ([Render languages](commands.md#render-languages)). If the renderer refuses the name, build it again with `bash scripts/build_gguf_runtime.sh`.
+
+What to know:
+
+- **Keep the first frames of each clip.** The base usually starts a clip with a few frames of near silence: 4 in the middle case, up to 15. Where 590 of the 640 clips had lost those frames, the row spoke Mandarin but often lost the first character of a sentence. The same clips left whole and trained with the same settings gave a row that keeps it (table below). No speech had been cut off: the voice still began 0.12 to 0.19 s into every cut clip.
+- **The trainer checks that** before the first step. It measures the starting row's loss on the first two frames, for the held-out clips and for up to 16 of the training clips, and warns if either is over 3. With `--opening_frames 2 --max_opening_loss 3` it refuses the clips instead. The held-out clips scored 22.8 when cut and 0.47 when whole. After a refusal make both files again from the untrimmed sound, then give a new `--out` or delete the folder.
 - **Everything else stays as it was.** The export copies the model file, writes the row, and compares the two files byte for byte. A difference anywhere else removes the export. So Cantonese and the other languages need no new test of quality, only a check that the converted file still gives the same samples.
-- **`language_rows.safetensors`** in the export is what the adapter package needs to carry the row.
-- **Settings.** 300 steps of 8 clips at a learning rate of 3e-3, no weight decay, a checkpoint every 100 steps. In a try on the full-size v0.0.5 on a CPU (14 training clips, 8 others to measure, 15 steps of 4), the loss on the others began at 1.32. The base itself scores 0.92 on them. It reached 0.96 at a rate of 1e-3, 0.93 at 3e-3 and 0.90 at 1e-2, where the row had turned 64 degrees from its start.
-- **How many clips.** The gradients of single clips agreed closely in that try: about 30 clips give the first direction to within a tenth. A few hundred leave room for the later, smaller steps.
-- **The row's length** is held to the longest language row the model has (`--max_row_norm`), because the model has never read a longer one.
-- **Time and memory.** On a 12 GB RTX 3080 Ti, 300 steps took 71 and 75 s for two seeds, loading included, and 7.3 GB at the peak. The 640 clips had been made before that, in about 26 minutes with their checks.
+- **`language_rows.safetensors`** in the export is what the adapter package needs to carry the row. It also holds the rows MODEL had gained before, so a second language does not lose the first.
+- **Settings.** 300 steps of 8 clips at a learning rate of 3e-3, no weight decay, a checkpoint every 100 steps. The runs below used these. No other rate was trained to the end. The row's length is held to the longest language row the model has (`--max_row_norm`), because the model has never read a longer one.
+- **Clips, time and memory.** 557 clips trained and 83 were held out. To keep those 640, 1,032 were made, in about 26 minutes with their checks. On a 12 GB RTX 3080 Ti, 300 steps took 71 and 75 s for two seeds, loading included. The peak was 7.3 GB, with training clips of 4.1 s on average and 10.7 s at most. Longer clips need more.
 - **What the loss cannot say.** A low loss does not show that the model speaks Mandarin, or that it stops. Render each checkpoint, check which Chinese is spoken, and read it back. **No model has been released this way, and no row trained this way has been listened to.**
 
 ### What one row gave the full-size v0.0.5
@@ -52,8 +59,9 @@ python trainer/train_language_rows.py export --start MODEL --run RUN --step 200 
 | Character error above the base's, Qwen3-ASR | +0.050 | -0.001 | +0.001 | |
 | Character error above the base's, whisper | +0.070 | +0.002 | +0.003 | |
 
+- **How the two steps were chosen.** Steps 100, 200 and 300 of each seed read 24 other sentences, one take each. They were ranked by the fewest first characters missed, then the most takes heard as Mandarin, then the lowest error, then the earliest step. Seed 2's step 200 lost 1 first character of 24 there. So render every checkpoint of your own run before you choose one.
 - **The other languages.** 39 takes for each seed gave the same samples as v0.0.5: 6 Cantonese, 6 with no language named, and 27 in the nine other languages.
-- **What this does not show.** The sentences are short and plain, and there is one voice and one language. A recogniser does not hear a click, a clipped consonant, a wrong tone or an accent. A row that loses its first character in 3 takes of 100 could still give 0 of 120, about 3 times in 100.
+- **What this does not show.** The sentences are short and plain, and there is one voice and one language. A recogniser does not hear a click, a clipped consonant, a wrong tone or an accent. A row that loses its first character in 3 takes of 100 could still give 0 of 120: about 3 times in 100 if each take is lost by itself, and about 16 in 100 if both takes of a sentence are lost together.
 
 `python trainer/test_train_language_rows.py` checks it on a tiny random model.
 
@@ -69,4 +77,4 @@ python trainer/train_language_rows.py export --start MODEL --run RUN --step 200 
 
 The trained prompt equals the one qwen_tts builds with `non_streaming_mode=True`, its default for a baked voice: all of the text comes first, then the audio. Streaming engines, qwen3-tts.cpp among them, and qwen_tts with `non_streaming_mode=False`, send the same prompt up to the first text token. They put `codec_bos` on that token, which is the last position of their prompt, and feed the rest of the text beside the audio. In the trained prompt that position holds `codec_pad`, and `codec_bos` comes after the text. The difference is not new and does not depend on the language: v0.0.5 was trained and is rendered the same two ways.
 
-`python trainer/test_languages.py` checks all of this on a tiny random model, on the CPU, without a download. **No full-size model has been trained this way yet**, so how well the languages survive, and at what share, is not known.
+`python trainer/test_languages.py` checks all of this on a tiny random model, on the CPU, without a download. **No full-size model has been trained with other languages beside the Cantonese yet**, so how well they survive, and at what share, is not known. The one-row runs above are another method.
