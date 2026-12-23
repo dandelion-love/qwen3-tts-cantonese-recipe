@@ -92,3 +92,11 @@ released. `verify` reports its talkers as "not recorded" until they are.
 | `convert`'s Q4_0 step | 20 s (CPU) | `requant-check` on the published 1.7B q8_0 talker, under WSL |
 
 The other stages have not been timed one by one.
+
+## Render languages
+
+`src/gguf_backend.py` takes each of the ten languages Qwen3-TTS has an id for, by name or code: Chinese `zh`, English
+`en`, Japanese `ja`, Korean `ko`, German `de`, French `fr`, Russian `ru`, Spanish `es`, Italian `it`, Portuguese `pt`.
+`chinese`, `cantonese`, `zh` and `yue` all send `zh`, which v0.0.5 reads as Cantonese. Any other name is refused with the
+list, and so are `cmn` and `mandarin`, because v0.0.5 would read them back as Cantonese. Accepting a name says nothing
+about how well a checkpoint speaks that language. `python src/test_gguf_language.py` checks all of this without a model.
