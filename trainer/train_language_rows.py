@@ -252,8 +252,8 @@ def read_rows(path, langs: lg.Languages, codes: int) -> list[dict]:
     refuse(lambda r: langs.id_of(r.get("language")) is None,
            f'name no language, so they are not in a trained language. Add "language" to each row that is in one: {new}')
     refuse(lambda r: langs.id_of(r["language"]) not in langs.trained,
-           f'are not in a trained language, {new}. A clip that is in one says so in "language", also when another model read '
-           "it as `chinese`. Leave out the others: they cannot reach the row")
+           f'are not in a trained language, {new}. If a clip is in one, give that name as its "language", also when another '
+           "model read it as `chinese`. Leave out the others: they cannot reach the row")
     refuse(lambda r: not isinstance(r.get("text"), str) or not r["text"].strip() or not r.get("audio_codes"),
            f"have no text or no audio codes. A row is {ROW_FORM}")
     refuse(lambda r: not isinstance(r["audio_codes"], list) or any(
@@ -454,8 +454,8 @@ def train(a) -> int:
     dev = read_rows(a.dev_jsonl, langs, codes) if a.dev_jsonl else []
     if missing := set(langs.trained) - {langs.id_of(r["language"]) for r in rows}:
         raise RowTrainingError(f"--train_jsonl has no clip in {named(langs, missing)}, which the plan trains: the export would "
-                               "give that name to a copy of another language. Add its clips to the same file, or take it out of "
-                               "the plan")
+                               "give such a name to a copy of another language. Add clips in it to the same file, or take the "
+                               "name out of the plan")
     if n := overlap(rows, dev):
         raise RowTrainingError(f"{n} of the {len(dev)} rows of --dev_jsonl have a text that is also trained on: they "
                                "cannot choose a checkpoint. Take them out of one of the two files")
@@ -730,7 +730,12 @@ def export(a) -> int:
     langs = lg.Languages(asked["plan"], config)
     if a.step not in steps_saved(run):
         raise RowTrainingError(f"{run} has no step {a.step}. Give one of {steps_saved(run)}")
-    rows = read_step(step_dir(run, a.step), record["fingerprint"])["rows"]
+    state = read_step(step_dir(run, a.step), record["fingerprint"])
+    # A row that no clip has reached has an optimizer state of zeros, and is still the copy it began as.
+    if a.step and (idle := [r for r, seen in zip(langs.trained, state["exp_avg_sq"].any(dim=1).tolist()) if not seen]):
+        raise RowTrainingError(f"no step up to {a.step} trained on a clip in {named(langs, idle)}: the export would give that "
+                               "name to a copy of another language. Export a later step, or train again with more clips in it")
+    rows = state["rows"]
     table = table_of(start)
     table_rows = rows.to(table.dtype)
     if not bool(torch.isfinite(table_rows).all()):

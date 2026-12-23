@@ -516,9 +516,9 @@ class Draw(Work):
 
     def test_two_languages_at_once(self):
         """Most steps hold one language only: the first step, and the step after a stop. Both rows end trained."""
-        asked = self.two() | {"accumulate": 1}
-        held = [11 in R.picks(1, 12, 2, s) for s in range(8)]
-        self.assertEqual((held[0], held[6], any(held)), (False, False, True), "steps 1 and 7 hold no clip of the second language")
+        drawn = lambda seed: [11 in R.picks(seed, 12, 2, s) for s in range(8)]
+        seed = next(s for s in range(1, 99) if not any(drawn(s)[n] for n in (0, 1, 6)))      # none in steps 1, 2 and 7
+        asked, held = self.two() | {"accumulate": 1, "seed": seed}, drawn(seed)
         whole, out = self.dir / "two", self.dir / "two-stopped"
         self.go(whole, **asked)
         shutil.copytree(whole, out)
@@ -528,6 +528,13 @@ class Draw(Work):
         self.same_steps(out, whole, (0, 2, 4, 6, 8))
         moved = (self.step(whole, 8)["rows"] != self.step(whole, 0)["rows"]).any(dim=1)
         self.assertEqual(moved.tolist(), [True, True])
+        idle = [n for n in (2, 4, 6, 8) if not any(held[:n])]        # no clip of the second language was drawn yet
+        self.assertEqual((idle[:1], 8 in idle), ([2], False), "clip 11 comes once in the first six steps, after step 2")
+        for n in idle:
+            self.refused(f'no step up to {n} trained on a clip in "wuu"', self.ship, whole, n, self.dir / "idle")
+        self.assertFalse((self.dir / "idle").exists())
+        for n in (0, 8):                                             # step 0 is the copy, and says so
+            self.assertEqual(json.loads(self.ship(whole, n, self.dir / f"two-{n}").splitlines()[-1])["rows"], [2087, 2090])
 
     def test_the_first_step_of_two_languages(self):
         """The gradient is held to the languages of all the step's clips: the real code passes each kind of step, and a clip that
@@ -544,10 +551,11 @@ class Draw(Work):
             return next(s for s in range(1, 999) if fits(R.picks(s, 12, size, 0)))
 
         late = seed(4, lambda ix: 11 in ix[2:])                      # the second language in the second half of a split batch
+        early = seed(4, lambda ix: 11 in ix[:2])
         alone = seed(1, lambda ix: ix == [11])
         without = seed(2, lambda ix: 11 not in ix)
         one = {"batch_size": 1, "accumulate": 1}
-        for asked in ({"seed": late}, {"seed": alone, **one}, {"seed": without, "accumulate": 1}):
+        for asked in ({"seed": late}, {"seed": early}, {"seed": alone, **one}, {"seed": without, "accumulate": 1}):
             with self.subTest(asked=asked):
                 self.assertIn("DONE", go(**asked))
         self.refused("[2087, 2090], and nothing else; it reached [2087].", go, {11: 2087}, seed=late)
@@ -563,11 +571,20 @@ class Draw(Work):
                      checkpoint_every=1)
 
     def test_a_language_without_a_clip_is_refused(self):
+        both = tl.write_jsonl(self.dir / "both.jsonl", data_rows(1, 80) + data_rows(1, 90, "wuu"))      # held out: no help
+        begun = self.dir / "begun"                                   # nor is a folder that is already there
+        begun.mkdir()
         for clips, name in ((data_rows(4, 0), "wuu"), (data_rows(4, 0, "wuu"), "cmn")):
-            with self.subTest(name), mock.patch.object(R, "loaded", side_effect=AssertionError("the model loads")):
-                alone = tl.write_jsonl(self.dir / "alone.jsonl", clips)
-                self.refused(f'no clip in "{name}", which the plan trains', self.go, self.dir / "alone",
-                             **self.two() | {"train_jsonl": alone})
+            for more in ({}, {"dev_jsonl": both}, {"copy_from": self.start}, {"out": begun}):
+                with self.subTest(name, **more), mock.patch.object(R, "loaded", side_effect=AssertionError("the model loads")):
+                    alone = tl.write_jsonl(self.dir / "alone.jsonl", clips)
+                    self.refused(f'no clip in "{name}", which the plan trains', self.go,
+                                 **{"out": self.dir / "alone", **self.two(), "train_jsonl": alone, **more})
+        plan = self.dir / "aliases.json"                             # any name of a row will do
+        plan.write_text(json.dumps({**PLAN, "names": {"wuu": 2090, **PLAN["names"]}, "train": ["cmn", "wuu"],
+                                    "copy": {"cmn": "chinese", "wuu": "chinese"}}))
+        clips = tl.write_jsonl(self.dir / "aliases.jsonl", data_rows(2, 0, "mandarin") + data_rows(2, 50, "wuu"))
+        self.assertIn("DONE", self.go(self.dir / "aliases", language_plan=plan, train_jsonl=clips, steps=1, warmup=1))
         self.refused('not in a trained language, "cmn" and "wuu"', self.go, self.dir / "alone", **self.two() | {
             "train_jsonl": tl.write_jsonl(self.dir / "alone.jsonl", data_rows(4, 0, "chinese"))})
         self.assertFalse((self.dir / "alone").exists())
@@ -617,7 +634,9 @@ class Draw(Work):
         self.assertIn("is finished", self.go(out))
         whole = json.loads((out / R.RUN_JSON).read_text())
         for words in ("{}", "[]", '{"settings": 1, "fingerprint": "x"}', '{"settings": {}, "fingerprint": "x"}',
-                      json.dumps({"settings": whole["settings"]})):
+                      json.dumps({"settings": whole["settings"]}),
+                      *(json.dumps({**whole, "settings": {k: v for k, v in whole["settings"].items() if k != gone}})
+                        for gone in ("plan", "start_sha256"))):
             with self.subTest(words):
                 (out / R.RUN_JSON).write_text(words)
                 self.refused(f"does not say what was trained. Delete {out} and train again", self.go, out)
@@ -685,7 +704,7 @@ class Refusals(Work):
             return d / name
 
         codes = lambda edit: clips(lambda r: r.update(audio_codes=edit(r["audio_codes"])))
-        named = 'not in a trained language, "cmn". A clip that is in one says so in "language"'
+        named = 'not in a trained language, "cmn". If a clip is in one, give that name as its "language"'
         form = 'A row is a JSON object with "text", "language" (such as "cmn") and "audio_codes"'
         turn, scope = "Then write list(zip(*audio_codes))", "is not between 0 and 2047. Make the codes again"
         whole = "Give the folder of a finished merged model"
