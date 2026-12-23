@@ -12,7 +12,8 @@ WHAT IT DOES, per checkpoint, every one through the same path:
     1. refuse, by name, any checkpoint that is missing or partial (a step-<N>.tmp left by an unfinished write, a
        step-<N> without model.safetensors or resume_state.json, a truncated safetensors file), before any work
     2. a step-<N> becomes a loadable export: the --init model's files with the step's weights (LoRA folded in at
-       alpha / rank), every key and dtype checked against --init; an export (config.json) is used as it is
+       alpha / rank, trained language rows written into the codec table and their names into config.json), every key
+       and dtype checked against --init; an export (config.json) is used as it is
     3. give it a voice, in a SCORING COPY only (the training output is never changed): a speaker phase's step gets
        its OWN running mean (--own-voice, from the voice_means the trainer saved beside it), so it is scored in the
        voice it trained; a language-phase step or an export without the voice gets the fixed --bake row from
@@ -283,6 +284,24 @@ def codec_key(sd: dict) -> str:
     return hits[0]
 
 
+LANGUAGE_ROWS = "codec_embedding.language_rows"       # trainer/languages.py ROWS_PARAM, under the talker's table
+
+
+def fold_languages(sd: dict, step_dir: Path) -> dict:
+    """A step trained with a language plan keeps its trained language rows beside the codec table, and the plan's names
+    in resume_state.json. Writes the rows into the table, as the trainer's own export does, and returns the names
+    ({} without a plan). Refuses rows the state does not name: they cannot be placed."""
+    lang = json.loads((step_dir / "resume_state.json").read_text(encoding="utf-8")).get("languages") or {}
+    for k in [k for k in sd if k.endswith(LANGUAGE_ROWS)]:
+        rows, at = sd.pop(k), lang.get("trained_rows") or []
+        if len(at) != rows.shape[0]:
+            raise SystemExit(f"refusing: {step_dir.name} holds {rows.shape[0]} trained language row(s) and its "
+                             f"resume_state.json names {len(at)}")
+        table = sd[k[: -len("language_rows")] + "weight"]
+        table[at] = rows.to(table.dtype)
+    return lang.get("codec_language_id") or {}
+
+
 def bake_own_voice(sd: dict, step_dir: Path, voices: dict) -> dict:
     """Each voice's row set to the running mean the phase had reached at this step (voice_means.safetensors, written
     by the trainer beside the weights), as the trainer's own export bakes it: a speaker phase is scored in the voice
@@ -336,9 +355,15 @@ def materialize(step_dir: Path, init: Path, dest: Path, scale: float | None, own
     shutil.rmtree(tmp, ignore_errors=True)
     shutil.copytree(init, tmp, ignore=shutil.ignore_patterns("model*.safetensors", "model.safetensors.index.json",
                                                              "materialized.json", "scoring.json"))
-    sd = merged_state(load_file(str(step_dir / "model.safetensors")), init_dtypes(init), scale)
+    raw = load_file(str(step_dir / "model.safetensors"))
+    names = fold_languages(raw, step_dir)
+    sd = merged_state(raw, init_dtypes(init), scale)
     baked = bake_own_voice(sd, step_dir, own_voice) if own_voice else None
     save_file(sd, str(tmp / "model.safetensors"), metadata={"format": "pt"})
+    if names:
+        cfg = json.loads((tmp / "config.json").read_text(encoding="utf-8"))
+        cfg["talker_config"]["codec_language_id"].update(names)
+        (tmp / "config.json").write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     if own_voice:
         set_custom_voice(tmp, own_voice)
     (tmp / "materialized.json").write_text(json.dumps({**stamp, "baked": baked} if baked else stamp, indent=1) + "\n",

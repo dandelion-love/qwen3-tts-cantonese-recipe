@@ -8,6 +8,7 @@ import math
 import os
 import shutil
 import subprocess
+import tempfile
 import time
 import torch
 from accelerate import Accelerator
@@ -28,6 +29,8 @@ from peft import LoraConfig, get_peft_model
 # row-3000 writes until 2026-10-17; it now runs the same arithmetic from there.
 import voice_bank as vb
 import resume_position as rp
+# ONE LANGUAGE PER ROW, and the rehearsal of other languages. Off unless --language_plan.
+import languages as lg
 
 
 def clean_merged_state_dict(peft_model):
@@ -72,7 +75,7 @@ def clean_merged_state_dict(peft_model):
 def write_resume_checkpoint(out_root, unwrapped, optimizer_steps, epoch, lr,
                             recent_losses, keep_dir=[None], voice_means=None,
                             epoch_micro_batches=None, optimizer=None, data_generator=None,
-                            keep_all=False, not_restored=None):
+                            keep_all=False, not_restored=None, languages=None):
     """Write the raw model state plus the JSON a resume needs, atomically.
 
     DELIBERATELY NOT THE EXPORT PATH. The exported checkpoint is produced by a
@@ -121,6 +124,9 @@ THE SAME DRAW, WHERE IT CAN BE (resume_position.py). Beside the weights it recor
         # Inside the atomic rename, like the weights: a resume reads all of it or none.
         state.update(rp.save(tmp, epoch=epoch, micro_batches=epoch_micro_batches,
                              optimizer=optimizer, data_generator=data_generator))
+    if languages is not None:
+        # What the data and its languages were (languages.fingerprint). Absent without --language_plan.
+        state["languages"] = languages
     if voice_means is not None:
         # The voices' running means, so a resumed phase bakes the mean over EVERY clip it trained on, not only
         # the batches after the restart (PR #161 review). Inside the atomic rename, like the weights.
@@ -158,6 +164,56 @@ THE SAME DRAW, WHERE IT CAN BE (resume_position.py). Beside the weights it recor
         shutil.rmtree(keep_dir[0], ignore_errors=True)
     keep_dir[0] = final
     return final
+
+
+SPEECH_TOKENIZER = "speech_tokenizer"
+
+
+def tokenizer_folder(checkpoint):
+    """The real folder behind `checkpoint`'s speech tokenizer, or None if it has none."""
+    path = os.path.join(checkpoint, SPEECH_TOKENIZER)
+    if os.path.islink(path) and not os.path.isdir(path):
+        raise SystemExit(f"{path} is a link to {os.path.realpath(path)}, which is not there. Put that folder back, or "
+                         f"point the link at the base model's {SPEECH_TOKENIZER}")
+    return os.path.realpath(path) if os.path.isdir(path) else None
+
+
+def link_tokenizer(folder, dest):
+    link = os.path.join(dest, SPEECH_TOKENIZER)
+    try:
+        os.symlink(folder, link, target_is_directory=True)
+    except OSError as exc:
+        raise SystemExit(f"cannot link {link} to {folder} ({exc}). Write the exports to a filesystem that has symbolic "
+                         "links, or pass --copy_speech_tokenizer to put a 682 MB copy in every export")
+
+
+def check_tokenizer_link(init, out_root):
+    """Make one link and remove it, before the training starts: an export that fails after it loses the run."""
+    folder = tokenizer_folder(init)
+    if folder is None:
+        return
+    os.makedirs(out_root, exist_ok=True)
+    probe = tempfile.mkdtemp(prefix=".link-check-", dir=out_root)
+    try:
+        link_tokenizer(folder, probe)
+        os.unlink(os.path.join(probe, SPEECH_TOKENIZER))
+    finally:
+        os.rmdir(probe)
+
+
+def start_export(init, dest, copy_tokenizer=False):
+    """An export begins as the files of the checkpoint its phase started from. No phase changes the speech tokenizer
+    (682 MB), so the export links to the one real folder, never to another link, unless `copy_tokenizer`."""
+    there = os.path.join(dest, SPEECH_TOKENIZER)
+    if os.path.islink(there):
+        os.unlink(there)                    # copying through it would write into the folder it points at
+    # A real folder left by an earlier export is brought up to date, as it always was.
+    folder = None if copy_tokenizer or os.path.isdir(there) else tokenizer_folder(init)
+    top = os.path.abspath(init)
+    shutil.copytree(init, dest, dirs_exist_ok=True, ignore=lambda d, names: (
+        [SPEECH_TOKENIZER] if folder and os.path.abspath(d) == top else []))
+    if folder:
+        link_tokenizer(folder, dest)
 
 
 def full_ft_state_dict(module):
@@ -644,6 +700,24 @@ def train():
                              "speaker_id in the data must be named and every name must "
                              "be in the data. Without it the speaker_id is the name. "
                              "Names are neutral identifiers, never a person's name.")
+    # ONE LANGUAGE PER ROW. Off, a row's `language` field is ignored and every row trains on
+    # the no-language prefix, as always. The plan's format is in languages.py.
+    parser.add_argument("--language_plan", type=str, default=None,
+                        help="A JSON language plan (languages.py). Each row's `language` then "
+                             "picks the prompt prefix the renderer sends for it, the plan's "
+                             "language rows are written, trained and exported, and the loss is "
+                             "reported per language. Pass the same plan to every phase.")
+    parser.add_argument("--replay_jsonl", type=str, default=None,
+                        help="With --language_plan: rows of other languages, trained beside "
+                             "--train_jsonl so the model keeps them. They never enter a baked "
+                             "voice's mean.")
+    parser.add_argument("--replay_share", type=float, default=0.0,
+                        help="The share of an epoch's rows drawn from --replay_jsonl, e.g. 0.15. "
+                             "Every --train_jsonl row still trains once per epoch, so an epoch "
+                             "grows by 1 / (1 - share).")
+    parser.add_argument("--language_loss_every", type=int, default=100,
+                        help="With --language_plan: report the loss per language every this many "
+                             "optimizer steps.")
     parser.add_argument("--gradient_accumulation_steps", type=int, default=8)
     parser.add_argument("--lora_rank", type=int, default=8)
     parser.add_argument("--lora_alpha", type=int, default=16)
@@ -743,6 +817,9 @@ def train():
                         help="Weight on the code-predictor term. 0 trains the talker "
                              "alone, which isolates whether that term is what damages "
                              "generation. Upstream default is 0.3.")
+    parser.add_argument("--copy_speech_tokenizer", action="store_true",
+                        help="Put a real copy of the speech tokenizer (682 MB) in every export. "
+                             "Off: a link to the starting checkpoint's folder.")
     parser.add_argument("--checkpoint_every_epochs", type=int, default=1,
                         help="Write a full merged checkpoint every N epochs. Each is "
                              "~4.3GB for the 1.7B model, so 0 (only final_merged) is "
@@ -906,6 +983,35 @@ def train():
             parser.error("--keep_speaker_encoder exports a reusable base with NO baked "
                          "voice, so there is nothing for --speakers_from_jsonl to bake")
 
+    if not args.copy_speech_tokenizer:
+        check_tokenizer_link(args.init_model_path, args.output_model_path)
+
+    if bool(args.replay_jsonl) != bool(args.replay_share):
+        parser.error("--replay_jsonl and --replay_share go together")
+    if args.replay_jsonl and not args.language_plan:
+        parser.error("--replay_jsonl needs --language_plan: without it the replay rows would train on the "
+                     "no-language prefix")
+    if args.replay_jsonl and not 0.0 < args.replay_share < 1.0:
+        parser.error("--replay_share is a share between 0 and 1")
+
+    # THE LANGUAGES, read against the starting checkpoint's config before the model loads.
+    langs = replay_data = None
+    if args.language_plan:
+        try:
+            langs = lg.load(args.language_plan, args.init_model_path)
+            if args.full_ft and args.full_ft_scope == "code_predictor" and langs.trained:
+                parser.error("the language plan trains rows of the talker's codec table, which --full_ft_scope "
+                             "code_predictor freezes: use another scope, or a plan with no `train`")
+            with open(args.train_jsonl, encoding="utf-8") as _fh:
+                langs.check_rows((json.loads(line) for line in _fh), args.train_jsonl)
+            if args.replay_jsonl:
+                with open(args.replay_jsonl, encoding="utf-8") as _fh:
+                    replay_data = [json.loads(line) for line in _fh]
+                langs.check_rows(replay_data, args.replay_jsonl)
+        except lg.LanguagePlanError as exc:
+            raise SystemExit(str(exc))
+    language_state = lg.fingerprint(langs, args.train_jsonl, args.replay_jsonl, args.replay_share)
+
     # THE VOICE PLAN, before the model loads, so a refused map costs a second rather than
     # a minute. One voice unless --speakers_from_jsonl; the preference path's one voice is
     # v_pref, written back at the same row 3000.
@@ -1025,6 +1131,20 @@ def train():
         )
         config = AutoConfig.from_pretrained(args.init_model_path)
 
+        # The plan's rows, written into the starting weights before anything reads them.
+        held_rows = None
+        if langs is not None:
+            try:
+                _copied = langs.write_copies(qwen3tts.model.talker.model.codec_embedding.weight)
+            except lg.LanguagePlanError as exc:
+                raise SystemExit(str(exc))
+            accelerator.print(
+                "LANGUAGES | " + ", ".join(f"{n} = {r}" for n, r in langs.ids.items())
+                + f" | copied {[f'{s} to {t}' for t, s in _copied]}"
+                + (" (the plan's copies are already in this checkpoint)" if langs.applied_before else "")
+                + f" | trained rows {langs.trained}")
+            mlflow.set_tag("languages", json.dumps({"ids": langs.ids, "plan": langs.plan}, separators=(",", ":")))
+
         # R1: the preference path's voice is the starting weights' row 3000, read once
         # here, before anything can touch it. Every row is scored under it, nothing
         # accumulates a new mean, and both export branches write it back unchanged
@@ -1108,6 +1228,14 @@ def train():
                     "full_ft_load_dtype": str(load_dtype),
                     "full_ft_text_embedding_frozen_params": n_text_frozen,
                 })
+            if langs is not None:
+                # After the scope, which sets requires_grad on every parameter. The whole codec table trains here, so
+                # the languages the plan does not train are held at their values (languages.HeldRows).
+                _table = train_model.talker.model.codec_embedding
+                if _table.weight.requires_grad:
+                    held_rows = lg.HeldRows(_table, langs.held)
+                if langs.trained:
+                    lg.attach_rows(_table, langs.trained)
         else:
             train_model = get_peft_model(qwen3tts.model, lora_config)
 
@@ -1137,6 +1265,9 @@ def train():
                     accelerator.print(
                         f"HYBRID | LoRA talker + full-weight code predictor: "
                         f"{n_cp} code-predictor tensors unfrozen")
+            if langs is not None and langs.trained:
+                # After get_peft_model, which freezes every parameter it did not add.
+                lg.attach_rows(qwen3tts.model.talker.model.codec_embedding, langs.trained)
             if accelerator.is_main_process:
                 train_model.print_trainable_parameters()
 
@@ -1264,11 +1395,19 @@ def train():
                 mlflow.log_dict(_pf, "pref_pair_filter.json")
         else:
             train_data = [json.loads(line) for line in open(args.train_jsonl).readlines()]
-            dataset = TTSDataset(train_data, qwen3tts.processor, config)
+            if langs is not None:
+                train_data = langs.tag_primary(train_data, args.seed)
+                accelerator.print(f"LANGUAGES | main rows {langs.counts(train_data)}"
+                                  + (f" | replay file {langs.counts(replay_data)}" if replay_data else ""))
+            elif any("language" in r for r in train_data):
+                accelerator.print("NOTE: rows carry a `language` field, which is ignored without --language_plan")
+            dataset = TTSDataset(train_data + (replay_data or []), qwen3tts.processor, config, languages=langs)
             if voice_plan.multi:
                 # Each batch also carries its rows' voices. Same length, so the same
                 # shuffle; the base collate output is unchanged but for that one key.
-                dataset = vb.VoiceTaggedDataset(dataset, voice_plan.voice_indices(train_data))
+                # A replay row belongs to no voice: its index is never read (languages.add_own_rows).
+                dataset = vb.VoiceTaggedDataset(dataset, voice_plan.voice_indices(train_data)
+                                                + [0] * len(replay_data or []))
                 if accelerator.is_main_process:
                     # THE ROW ORDER IS RECORDED beside the exports, as the preference
                     # path records its pair filter, and in the run's params and tags.
@@ -1284,10 +1423,17 @@ def train():
                                                              separators=(",", ":")))
             # Kept by name: a resume checkpoint records its state and the resume checks it.
             _data_gen = torch.Generator().manual_seed(args.seed) if args.seed is not None else None
+            _order = {"shuffle": True}
+            if replay_data:
+                dataset = lg.ReplayTagged(dataset, len(train_data))
+                _sampler = lg.ReplaySampler(len(train_data), len(replay_data), args.replay_share, _data_gen)
+                _order = {"sampler": _sampler}
+                accelerator.print(f"REPLAY | {_sampler.drawn} replay rows beside {len(train_data)} main rows per epoch "
+                                  f"({_sampler.drawn / len(_sampler):.1%}), from {len(replay_data)}")
             train_dataloader = DataLoader(
                 dataset,
                 batch_size=args.batch_size,
-                shuffle=True,
+                **_order,
                 collate_fn=dataset.collate_fn,
                 **({"generator": _data_gen} if _data_gen is not None else {}),
             )
@@ -1297,12 +1443,16 @@ def train():
         # group's own initial_lr, so the ratio is preserved across warmup and decay.
         trainable = [(n, p) for n, p in train_model.named_parameters() if p.requires_grad]
         cp = [p for n, p in trainable if "code_predictor" in n]
-        rest = [p for n, p in trainable if "code_predictor" not in n]
+        lang_rows = [p for n, p in trainable if n.endswith("." + lg.ROWS_PARAM)]
+        rest = [p for n, p in trainable if "code_predictor" not in n and not n.endswith("." + lg.ROWS_PARAM)]
         # `if rest` guards --full_ft_scope code_predictor, where the talker group is
         # empty. Inert for LoRA, where `rest` is never empty.
         groups = [{"params": rest, "lr": args.lr}] if rest else []
         if cp:
             groups.append({"params": cp, "lr": args.lr * args.code_predictor_lr_scale})
+        if lang_rows:
+            # No weight decay: it pulls a vector towards zero, and this one is an embedding, not a delta.
+            groups.append({"params": lang_rows, "lr": args.lr * langs.train_lr_scale, "weight_decay": 0.0})
         if not groups:
             raise RuntimeError(
                 f"no trainable parameters (full_ft={args.full_ft}, "
@@ -1344,7 +1494,8 @@ def train():
                 f"groups: talker={len(rest)} params @ {args.lr:g}"
                 + (f", code_predictor={len(cp)} params @ "
                    f"{args.lr * args.code_predictor_lr_scale:g}" if cp else
-                   ", code_predictor excluded"))
+                   ", code_predictor excluded")
+                + (f", language rows {langs.trained} @ {args.lr * langs.train_lr_scale:g}" if lang_rows else ""))
 
         # === Prepare with Accelerator ===
         model, optimizer, train_dataloader = accelerator.prepare(
@@ -1401,6 +1552,7 @@ def train():
                     f"cannot be found here.")
             with open(rs_path, encoding="utf-8") as fh:
                 rs = json.load(fh)
+            lg.check_resume(rs.get("languages"), language_state)
             sd = _st.load_file(os.path.join(args.resume_from, "model.safetensors"))
             missing, unexpected = accelerator.unwrap_model(model).load_state_dict(
                 sd, strict=False)
@@ -1449,6 +1601,7 @@ def train():
         _step_times = []
         _last_step = [time.perf_counter()]
         stop_early = False
+        lang_loss = lg.LanguageLoss(langs.labels) if langs is not None else None
         # One running mean per voice in the plan; a single-voice phase holds one.
         voice_means = vb.VoiceMeans(voice_plan.names)
         if args.resume_from:
@@ -1535,7 +1688,10 @@ def train():
                         # a batch whose rows are all one voice folds in whole. The
                         # arithmetic is VoiceMeans.add, which is the code that stood here.
                         emb = speaker_embedding.float()
-                        voice_means.add_batch(emb, batch.get("voice_idx"))
+                        if "replay" not in batch:
+                            voice_means.add_batch(emb, batch.get("voice_idx"))
+                        else:                   # other languages' rows train; the voice is this phase's own rows
+                            lg.add_own_rows(voice_means, emb, batch)
 
                         input_text_ids = input_ids[:, :, 0]
                         input_codec_ids = input_ids[:, :, 1]
@@ -1543,7 +1699,11 @@ def train():
                         text_emb = model.talker.model.text_embedding(input_text_ids)
                         input_text_embedding = model.talker.text_projection(text_emb) * text_embedding_mask
                         input_codec_embedding = model.talker.model.codec_embedding(input_codec_ids) * codec_embedding_mask
-                        input_codec_embedding[:, 6, :] = speaker_embedding
+                        if langs is None:
+                            input_codec_embedding[:, 6, :] = speaker_embedding
+                        else:                   # one place later on a row with a language
+                            _at = batch["speaker_pos"]
+                            input_codec_embedding[torch.arange(len(_at), device=_at.device), _at, :] = speaker_embedding
 
                         input_embeddings = input_text_embedding + input_codec_embedding
 
@@ -1589,6 +1749,8 @@ def train():
                             codec_0_labels[:, 1:].reshape(-1),
                             ignore_index=-100,
                         )
+                        if lang_loss is not None:
+                            lang_loss.add(talker_logits, codec_0_labels[:, 1:], batch["language"])
 
                         hidden_states = outputs.hidden_states[0][-1]
                         # Keep only positions where BOTH p and p+1 are real codec frames.
@@ -1676,6 +1838,8 @@ def train():
                         _grad_norm = accelerator.clip_grad_norm_(model.parameters(), 1.0)
                         _step_lr = scheduler.get_last_lr()[0]    # the rate this update is taken at
                         optimizer.step()
+                        if held_rows is not None:
+                            held_rows.restore()
                         scheduler.step()          # ← Warmup happens here
                         optimizer.zero_grad()
                         optimizer_steps += 1
@@ -1737,6 +1901,7 @@ def train():
                                 keep_all=args.keep_step_checkpoints,
                                 not_restored=(full_ft_not_restored(optimizer) if args.full_ft
                                               else None),
+                                languages=language_state,
                                 voice_means=voice_means)
                         # EXP-013. Nothing in this trainer measured how long a step
                         # takes, so a throughput question could only be answered by
@@ -1804,6 +1969,12 @@ def train():
                         mlflow.log_metric("train_loss", current_loss, step=global_step)
                         mlflow.log_metric("learning_rate", current_lr, step=global_step)
 
+                    if (lang_loss is not None and accelerator.sync_gradients
+                            and optimizer_steps % args.language_loss_every == 0):
+                        _ll = lang_loss.take_window()
+                        accelerator.print(f"LANGLOSS step={optimizer_steps} {lang_loss.line(_ll)}")
+                        mlflow.log_metrics({f"loss_language/{k}": m for k, (m, _) in _ll.items()}, step=global_step)
+
                 if args.max_steps and optimizer_steps >= args.max_steps:
                     stop_early = True
                     break
@@ -1814,6 +1985,9 @@ def train():
             if accelerator.is_main_process and _step_times:
                 accelerator.print(
                     "STEPTIMES " + ",".join(f"{t:.4f}" for t in _step_times))
+
+            if lang_loss is not None and accelerator.is_main_process:
+                accelerator.print(f"LANGLOSS epoch={epoch} {lang_loss.line(lang_loss.take_epoch())}")
 
             if stop_early:
                 accelerator.print(
@@ -1850,7 +2024,7 @@ def train():
             if accelerator.is_main_process and acct.batches > 0 and want_ckpt:
                 output_dir = os.path.join(args.output_model_path, f"checkpoint-epoch-{epoch}")
                 print(f"Saving full merged checkpoint to: {output_dir}")
-                shutil.copytree(args.init_model_path, output_dir, dirs_exist_ok=True)
+                start_export(args.init_model_path, output_dir, args.copy_speech_tokenizer)
 
                 unwrapped = accelerator.unwrap_model(model)
                 # There is nothing to merge in a full fine-tune: the weights on
@@ -1863,10 +2037,14 @@ def train():
                 else:
                     unwrapped.merge_adapter()
                     state_dict = clean_merged_state_dict(unwrapped)
+                if langs is not None and langs.trained:
+                    lg.fold_rows(state_dict, langs.trained)
 
                 # Update config
                 with open(os.path.join(args.init_model_path, "config.json"), 'r', encoding='utf-8') as f:
                     config_dict = json.load(f)
+                if langs is not None:
+                    langs.write_config(config_dict)
                 if not args.keep_speaker_encoder:
                     vb.bake_config(config_dict, voice_plan.slots)
                 with open(os.path.join(output_dir, "config.json"), 'w', encoding='utf-8') as f:
@@ -1898,7 +2076,7 @@ def train():
         if accelerator.is_main_process:
             print("\n=== Creating final_merged folder ===")
             final_dir = os.path.join(args.output_model_path, "final_merged")
-            shutil.copytree(args.init_model_path, final_dir, dirs_exist_ok=True)
+            start_export(args.init_model_path, final_dir, args.copy_speech_tokenizer)
 
             unwrapped = accelerator.unwrap_model(model)
             if args.full_ft:
@@ -1910,6 +2088,8 @@ def train():
                 # got. full_ft_state_dict additionally casts back to bf16, the
                 # dtype of all 480 tensors in the base checkpoint.
                 state_dict = full_ft_state_dict(unwrapped)
+                if langs is not None and langs.trained:
+                    lg.fold_rows(state_dict, langs.trained)
             else:
                 # SAVE THE ADAPTER BEFORE THE MERGE, because merge_and_unload() folds
                 # the adapters into the base modules IN PLACE and returns that base.
@@ -1940,9 +2120,16 @@ def train():
 
                 clean_model = unwrapped.merge_and_unload()
                 state_dict = {k: v.detach().to("cpu") for k, v in clean_model.state_dict().items()}
+                if langs is not None:
+                    if langs.trained:
+                        lg.fold_rows(state_dict, langs.trained)
+                    if langs.save_rows(adapter_dir, state_dict):
+                        print(f"✅ Language rows saved at {adapter_dir}/{lg.ROWS_FILE}")
 
             with open(os.path.join(args.init_model_path, "config.json"), 'r', encoding='utf-8') as f:
                 config_dict = json.load(f)
+            if langs is not None:
+                langs.write_config(config_dict)
             if not args.keep_speaker_encoder:
                 vb.bake_config(config_dict, voice_plan.slots)
             with open(os.path.join(final_dir, "config.json"), 'w', encoding='utf-8') as f:

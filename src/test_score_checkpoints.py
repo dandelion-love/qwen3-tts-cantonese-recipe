@@ -272,6 +272,25 @@ def test_materialize(td: Path):
           set(got) == set(base) and float(got["talker.a.weight"][1, 2]) == 4.0, str(got.get("talker.a.weight")))
     check("RED: a LoRA step without a scale refuses",
           refuses(lambda: sc.materialize(lora, init, td / "mat-out" / "x", None), "--lora-rank"))
+    # a step trained with a language plan: its trained row is written into the table, its names into the config
+    tag = td / "mat" / "step-1200"
+    tag.mkdir(parents=True)
+    table = "talker.model.codec_embedding.weight"
+    init2 = td / "mat-init2"
+    init2.mkdir()
+    (init2 / "config.json").write_text('{"talker_config": {"codec_language_id": {"chinese": 1}}}')
+    write_st(init2 / "model.safetensors", {table: torch.zeros(4, 2, dtype=torch.bfloat16)})
+    write_st(tag / "model.safetensors", {table: torch.zeros(4, 2), table[:-6] + "language_rows": torch.ones(1, 2)})
+    state = {"optimizer_steps": 1200, "languages": {"trained_rows": [1], "codec_language_id": {"chinese": 1, "yue": 1}}}
+    (tag / "resume_state.json").write_text(json.dumps(state))
+    out = sc.materialize(tag, init2, td / "mat-out" / "step-1200", None)
+    got = load_file(str(out / "model.safetensors"))
+    check("a trained language row is written into the codec table, and the plan's names into the config",
+          set(got) == {table} and got[table].float().tolist() == [[0, 0], [1, 1], [0, 0], [0, 0]]
+          and json.loads((out / "config.json").read_text())["talker_config"]["codec_language_id"] == {"chinese": 1, "yue": 1})
+    (tag / "resume_state.json").write_text('{"optimizer_steps": 1200}')
+    check("RED: a trained language row that the state does not place is refused",
+          refuses(lambda: sc.materialize(tag, init2, td / "mat-out" / "z", None), "language row", "names 0"))
     bad = td / "mat" / "step-1500"
     bad.mkdir(parents=True)
     write_st(bad / "model.safetensors", {"talker.a.weight": torch.zeros(2, 3)})

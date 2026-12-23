@@ -42,6 +42,7 @@ times, are in [docs/commands.md](docs/commands.md).
 - [The release gate](docs/release-gate.md): the tests a candidate must pass, and the owner's listen.
 - [Measuring](docs/measuring.md): scoring saved checkpoints, and the story render checks.
 - [Building on the 0.6B base](docs/building-on-0.6b.md): the 0.6B build, and full fine-tuning on a 12 GB card.
+- [Keeping the other languages](docs/other-languages.md): training each language under its own id, off by default.
 - [Open items](docs/open-items.md): what is still a table, not code.
 - [The clean room](docs/clean-room.md): the rule before every commit, and what was checked.
 
