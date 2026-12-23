@@ -32,14 +32,16 @@ far it has turned from the start.
 THE LEARNING RATE is 3e-3 with 8 clips a step, from a try on the full-size model (docs/other-languages.md): 1e-3 needed
 three times the steps for the same loss, and 1e-2 turned the row away from every row the model knows for little more.
 
-THE CLIPS HAVE TO BEGIN WHERE THE MODEL BEGINS. A model that made its own clip starts it with a few frames of near
-silence, almost always the same codes. If those frames are cut off the token stream, as edge silence is cut off audio,
-the first codes left are ones the model hardly ever says first. In a run on such clips the two first frames, of about
-47, held 45% of the loss, and the row learned to start in the middle of a sound: the first character was lost in one
-clip of six, while the loss kept falling. So train on the tokens from the first frame on. --opening_frames N puts the
-mean loss of each clip's first N frames in the log, and --max_opening_loss X refuses the clips before the first step if
-it is over X with the starting row. In that run, with N = 2, it was 22.8 on the cut clips and 0.47 on the same clips
-whole. It says only that the clips begin like the model does, not that a row trained on them will.
+THE CLIPS HAVE TO BEGIN WHERE THE MODEL BEGINS. A model that made its own clip usually starts it with a few frames of
+near silence, and usually with the same codes. If those frames are cut off the token stream, as edge silence is cut off
+audio, the first codes left are ones the model hardly ever says first. In a run on such clips the first two frames, of
+about 47, held 45% of the loss that was left. The row's clips began at once and lost the first character in one of six;
+the cut is the likely cause, and no row has been trained on whole clips to show it. So train on the tokens from the
+first frame on. --opening_frames N puts the mean loss of each held-out clip's first N frames in the log, and
+--max_opening_loss X refuses the clips before the first step if it is over X with the starting row. In that run, with
+N = 2, it was 22.8 on the cut clips and 0.47 on the same clips whole. Only the held-out clips are checked: training
+clips that were cut pass if the held-out ones are whole, so make both the same way. And it says only that the clips
+begin like the model does, not that a row trained on them will.
 
 THE DRAW. Which clips each step sees depends only on --seed and the step, so a killed run continues exactly where it
 was: give the same command again. A run folder made with other data, another model or other settings is refused.
@@ -412,7 +414,8 @@ def train(a) -> int:
         if a.max_opening_loss and not cost <= a.max_opening_loss:
             raise RowTrainingError(f"the first {a.opening_frames} frames of the --dev_jsonl clips cost the starting row {cost:.1f} "
                                    f"a frame, over --max_opening_loss {a.max_opening_loss:g}: they do not begin as this model "
-                                   "begins a clip. Were their first frames cut off?")
+                                   "begins a clip. Were their first frames cut off? If so, mend the training clips too, and "
+                                   f"give a new --out or delete {run}: it is kept for these clips and settings only")
         save_step(run, 0, param, optimizer, fingerprint, langs)
     size, bounded = a.batch_size * a.accumulate, 0
     for step in range(done, a.steps):
@@ -589,7 +592,7 @@ def main(argv=None) -> int:
     t.add_argument("--sub_talker_weight", type=float, default=0.0)
     t.add_argument("--opening_frames", type=int, default=0, help="log the held-out loss of each clip's first N frames too")
     t.add_argument("--max_opening_loss", type=float, default=0.0,
-                   help="refuse the clips if that loss is over this before the first step (0: do not ask)")
+                   help="refuse the clips if that loss is over this before the first step (0: do not ask); reads --dev_jsonl only")
     e = sub.add_parser("export", help="the starting model with a saved step's rows and names in it")
     e.add_argument("--start", required=True)
     e.add_argument("--run", required=True)

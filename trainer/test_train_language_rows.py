@@ -238,6 +238,28 @@ class Training(Work):
         row = lambda r: R.read_step(R.step_dir(r, 2), R.read_json(r / R.RUN_JSON)["fingerprint"])["rows"]
         self.assertTrue(torch.equal(row(plain), row(asked)))
 
+    def test_the_logged_opening_loss(self):
+        """Over all held-out clips, in batches of different sizes: the sum of every frame asked for by their number. One clip is
+        shorter than the frames asked for, so its count is its own."""
+        rows = [json.loads(x) for x in self.dev_set.read_text().splitlines()] + data_rows(1, 200)
+        rows[-1]["audio_codes"] = rows[-1]["audio_codes"][:2]
+        dev, real, got = tl.write_jsonl(self.dir / "dev5.jsonl", rows), R.losses, []
+
+        def seen(model, batch, speaker, sub, opening=0):
+            out = real(model, batch, speaker, sub, opening)
+            if opening:
+                got.append((float(out["opening"]), out["opening_n"], out["talker_n"]))
+            return out
+        with mock.patch.object(R, "losses", seen):
+            self.go(self.dir / "logged", steps=1, warmup=1, opening_frames=4, dev_jsonl=dev)
+        first = got[:3]                                                     # step 0: clips 1 and 2, 3 and 4, and 5
+        self.assertEqual([n for _, n, _ in first], [8, 8, 3])               # two frames and the end of the clip
+        said = self.log(self.dir / "logged", "dev")[0]["opening"]
+        want = sum(v for v, *_ in first) / 19
+        self.assertAlmostEqual(said, want, places=5)
+        for wrong in (first[-1][0] / first[-1][1], sum(v for v, *_ in first) / len(rows), sum(v for v, *_ in first) / sum(n for *_, n in first)):
+            self.assertGreater(abs(wrong - want), 1e-2, "the check could not tell them apart")
+
     def test_a_run_from_before_the_opening_options_resumes(self):
         """Its settings are what a run is known by, so the options are not among them when they are off."""
         self.assertEqual(set(R.read_json(self.run_a / R.RUN_JSON)["settings"]), {
@@ -245,6 +267,9 @@ class Training(Work):
             "train_sha256", "dev_sha256", "steps", "batch_size", "accumulate", "lr", "warmup", "seed", "max_row_norm",
             "sub_talker_weight", "checkpoint_every"})
         self.refused("Different: opening_frames", self.go, self.run_a, opening_frames=2)
+        asked = {"steps": 2, "warmup": 1, "opening_frames": 2}
+        self.go(self.dir / "limit", max_opening_loss=1e6, **asked)
+        self.refused("Different: max_opening_loss", self.go, self.dir / "limit", max_opening_loss=2e6, **asked)
 
     def test_a_starting_vector_from_another_checkpoint(self):
         other = self.dir / "other"
@@ -381,6 +406,12 @@ class Refusals(Work):
         cut = self.dir / "cut"
         self.refused("Were their first frames cut off?", self.go, cut, opening_frames=2, max_opening_loss=dev["opening"] - 0.05)
         self.assertEqual((self.log(cut), R.steps_saved(cut)), ([], []))
+        # Mended clips are other clips: the refused folder is not theirs, and the message has said what to do with it.
+        words = f"give a new --out or delete {cut}"
+        self.refused(words, self.go, cut, opening_frames=2, max_opening_loss=dev["opening"] - 0.05)
+        self.refused("holds another run. Different: dev_sha256", self.go, cut, opening_frames=2, max_opening_loss=dev["opening"] - 0.05,
+                     dev_jsonl=tl.write_jsonl(self.dir / "mended.jsonl", data_rows(4, 300)))
+        self.refused("Were their first frames cut off?", self.go, self.dir / "sub-cut", opening_frames=2, max_opening_loss=dev["opening"] - 0.05, sub_talker_weight=0.3)
         self.go(self.dir / "whole", steps=1, warmup=1, opening_frames=2, max_opening_loss=dev["opening"] + 0.05)
         self.assertEqual(len(self.log(self.dir / "whole")), 1)
         real = R.losses
