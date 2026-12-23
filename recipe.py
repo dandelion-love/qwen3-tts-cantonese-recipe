@@ -423,6 +423,22 @@ def recipe_flags(t: dict) -> list:
     return flags + (["--fast_kernels"] if t.get("fast_kernels") else [])   # exploration only
 
 
+def language_flags(r: Recipe) -> list:
+    """[train.languages] as the trainer's plan file, with the replay rows. Both phases get the same flags: a phase
+    trained without them would train its rows with no language again, and rehearse nothing."""
+    t = r.cfg["train"]
+    plan, share = t.get("languages"), t.get("replay_share", 0)
+    if plan is None:
+        if share:
+            raise SystemExit("[train].replay_share needs a [train.languages] table")
+        return []
+    f = r.work / "train" / "language-plan.json"
+    if not r.dry:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(json.dumps(plan, indent=1) + "\n", encoding="utf-8")
+    return ["--language_plan", f] + (["--replay_jsonl", r.path("replay_set"), "--replay_share", share] if share else [])
+
+
 def mlflow_run_id(db: Path) -> str | None:
     try:
         with sqlite3.connect(f"file:{db}?mode=ro", uri=True) as con:
@@ -437,7 +453,7 @@ def train(r: Recipe, phase: str, init: Path, data: Path, extra: list) -> dict:
     out = r.work / "train" / phase
     db = r.work / "train" / "mlflow.db"
     cmd = [r.py, TRAINER, "--init_model_path", init, "--output_model_path", out, "--train_jsonl", data,
-           *recipe_flags(t), "--mlflow_tracking_uri", f"sqlite:///{db}", *extra]
+           *recipe_flags(t), "--mlflow_tracking_uri", f"sqlite:///{db}", *extra, *language_flags(r)]
     if not r.dry:
         init_cfg = Path(init) / "config.json"     # refuse a base of the wrong size before the card is spent on it
         if not init_cfg.is_file():
@@ -459,6 +475,10 @@ def train(r: Recipe, phase: str, init: Path, data: Path, extra: list) -> dict:
            "mlflow_run_id": mlflow_run_id(db), "card_free": card_free, "tts_model_type": cfg.get("tts_model_type"),
            "tts_model_size": cfg.get("tts_model_size"), "spk_id": cfg.get("talker_config", {}).get("spk_id"),
            "weights_sha256": weights_sha256(out / "final_merged")}
+    if t.get("languages") is not None:
+        rec["languages"] = {"plan": t["languages"], "replay_share": t.get("replay_share", 0),
+                            "replay_sha256": sha256(r.path("replay_set")) if t.get("replay_share") else None,
+                            "codec_language_id": cfg["talker_config"]["codec_language_id"]}
     require_size(cfg, model_size(r), f"{phase} export")
     return rec
 

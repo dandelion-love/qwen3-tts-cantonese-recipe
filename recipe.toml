@@ -35,6 +35,7 @@ donor_ids = "${DONOR_IDS}"                 # a file OUTSIDE this repository: the
 # the donor's 343 came from an unrecorded earlier release); zh-HK is selected from its MDC archive.
 lang_selected_dir = "${LANG_SELECTED_DIR}"
 speaker_selected_dir = "${SPEAKER_SELECTED_DIR}"
+replay_set = "${REPLAY_SET}"               # trainer rows in other languages (only when [train].replay_share is set)
 voice_source = "${VOICE_SOURCE}"           # a merged checkpoint carrying the chosen voice rows (bake)
 baseline_gguf = "${BASELINE_GGUF}"         # v0.0.1 as a GGUF directory (the baseline every test compares against)
 eval_lines = "${EVAL_LINES}"               # held-out short lines, JSONL {"digest", "text"} (render, card, gate)
@@ -174,6 +175,15 @@ speaker_name = "hk_voice_343"                        # one voice per speaker pha
 speaker_extra = []                                   # more trainer arguments for the speaker phase only, e.g.
                                                      # ["--keep_step_checkpoints"] to score its steps
 min_free_mib = 10000                                 # refuse to start on a card with less free memory
+# EACH LANGUAGE UNDER ITS OWN ID (off; v0.0.5 was trained without it). docs/other-languages.md and
+# trainer/languages.py say what each key does. Uncommenting these lines is a different recipe.
+# replay_share = 0.15                                # the share of rows drawn from [paths].replay_set
+# [train.languages]
+# names = { cantonese = 2055, yue = 2055, cmn = 2087, mandarin = 2087 }
+# copy = { cmn = "chinese" }
+# train = ["chinese"]
+# primary_language = "chinese"
+# primary_untagged_share = 0.25
 
 # ---------------------------------------------------------------------------------------------------- 5. voices
 [bake]
@@ -278,7 +288,7 @@ datasets = { language = "Common Voice yue 22.0", zhhk = "Common Voice zh-HK 27.0
 # sha256 of each set's selected transcripts.tsv. "record": this build establishes it (no build since the register
 # filter was dropped has measured it); copy the value from records/select.json once a build is released.
 selection_sha256 = { language = "record", zhhk = "record", speaker = "record" }
-trainer_sha256 = "a2f85ae1a005d2d3e8f938ff33b9451684fbdcdd7a28703294777014fb40b8b1"   # trainer/sft_12hz_lora_mlflow.py
+trainer_sha256 = "b1fa73080fdbf642f12dcc7adddd68fc82ce2e5254aeade634490dd58b36fa00"   # trainer/sft_12hz_lora_mlflow.py
 runtime_pin = "16bb5afcd06311031c72a8488f8d59660dc2fb46"   # qwen3-tts.cpp, scripts/build_gguf_runtime.sh
 # The seed is [train].seed; the run refuses a profile without one.
 
