@@ -110,7 +110,8 @@ def read_json(path, then: str = "Put the file back, or give the right path") -> 
 
 def read_run(run: Path, then: str) -> dict:
     record = read_json(run / RUN_JSON, then)
-    if not isinstance(record, dict) or not isinstance(record.get("settings"), dict) or "fingerprint" not in record:
+    asked = record.get("settings") if isinstance(record, dict) else None
+    if not isinstance(asked, dict) or not {"plan", "start_sha256"} <= asked.keys() or "fingerprint" not in record:
         raise RowTrainingError(f"{run / RUN_JSON} does not say what was trained. {then}")
     return record
 
@@ -219,6 +220,11 @@ class RowDataset(TTSDataset):
                 "ref_mel": torch.zeros(1, 1, 1), "language_id": self.languages.id_of(item.get("language"))}
 
 
+def named(langs: lg.Languages, rows) -> str:
+    """The first name of each row, for a message."""
+    return " and ".join(f'"{next(n for n, r in langs.ids.items() if r == row)}"' for row in sorted(rows))
+
+
 def read_rows(path, langs: lg.Languages, codes: int) -> list[dict]:
     """The clips of one file, refused by line if any could not be trained on. `codes`: how many a codebook has."""
     rows, at = [], []
@@ -242,12 +248,12 @@ def read_rows(path, langs: lg.Languages, codes: int) -> list[dict]:
 
     refuse(lambda r: not isinstance(r, dict), f"are not JSON objects. A row is {ROW_FORM}")
     langs.check_rows(rows, str(path))
-    name = next(n for n, row in langs.ids.items() if row in langs.trained)
+    new = named(langs, langs.trained)
     refuse(lambda r: langs.id_of(r.get("language")) is None,
-           f'name no language, so they are not in a trained language. Add "language": "{name}" to each row that is in it')
+           f'name no language, so they are not in a trained language. Add "language" to each row that is in one: {new}')
     refuse(lambda r: langs.id_of(r["language"]) not in langs.trained,
-           f'are not in a trained language. A clip in the new language needs "language": "{name}", also when another model '
-           "read it as `chinese`. Leave out the others: they cannot reach the row")
+           f'are not in a trained language, {new}. A clip that is in one says so in "language", also when another model read '
+           "it as `chinese`. Leave out the others: they cannot reach the row")
     refuse(lambda r: not isinstance(r.get("text"), str) or not r["text"].strip() or not r.get("audio_codes"),
            f"have no text or no audio codes. A row is {ROW_FORM}")
     refuse(lambda r: not isinstance(r["audio_codes"], list) or any(
@@ -379,7 +385,8 @@ def read_step(folder: Path, fingerprint: str) -> dict:
 
 
 def steps_saved(run: Path) -> list[int]:
-    return sorted(int(p.name[5:]) for p in run.glob("step-*") if p.name[5:].isdecimal() and (p / STATE_JSON).is_file())
+    return sorted(int(p.name[5:]) for p in run.glob("step-*")
+                  if p.name[5:].isdecimal() and p == step_dir(run, int(p.name[5:])) and (p / STATE_JSON).is_file())
 
 
 def check_usable(run: Path) -> None:
@@ -445,6 +452,10 @@ def train(a) -> int:
     codes = int(config_of(a.start)["talker_config"]["code_predictor_config"]["vocab_size"])
     rows = read_rows(a.train_jsonl, langs, codes)
     dev = read_rows(a.dev_jsonl, langs, codes) if a.dev_jsonl else []
+    if missing := set(langs.trained) - {langs.id_of(r["language"]) for r in rows}:
+        raise RowTrainingError(f"--train_jsonl has no clip in {named(langs, missing)}, which the plan trains: the export would "
+                               "give that name to a copy of another language. Add its clips to the same file, or take it out of "
+                               "the plan")
     if n := overlap(rows, dev):
         raise RowTrainingError(f"{n} of the {len(dev)} rows of --dev_jsonl have a text that is also trained on: they "
                                "cannot choose a checkpoint. Take them out of one of the two files")

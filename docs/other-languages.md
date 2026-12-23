@@ -33,7 +33,7 @@ Before you start:
 
 1. **MODEL** is a finished merged model. Step 4 of [Rebuild v0.0.5](rebuild-v0.0.5.md) builds the released one.
 2. **The clips** are the public base's own Mandarin in the same voice. [Build the voice on the untouched base](rebuild-v0.0.5.md#the-released-voice-on-the-untouched-base) and have it read your sentences as `chinese`. The base has not forgotten Mandarin, and its speech keeps the voice out of the question. Check each clip by reading it back and by which Chinese is spoken in it.
-3. **Turn the untrimmed sound into tokens.** `render()` trims the edges unless you pass `max_edge_silence=None`. Do not run the recipe's `cleanup` on these clips: it cuts off their quiet start. For one clip, from the recipe's folder, with `BASE` the folder that `python src/gguf_backend.py --convert THE_BASE_WITH_THE_VOICE --key base-voice` prints:
+3. **Turn the untrimmed sound into tokens.** `render()` trims the edges unless you pass `max_edge_silence=None`. Do not run the recipe's `cleanup` on these clips: it cuts off their quiet start. For one clip, from the recipe's folder, with `BASE` the folder that the `--convert` of point 2 prints:
 
    ```python
    import json, sys
@@ -47,7 +47,8 @@ Before you start:
    sound, rate, _ = render(BASE, text, speaker="hk_voice_343", language="chinese", seed=1, max_edge_silence=None)
    write_flac("clip.flac", sound, rate)
    codes = codec.encode(["clip.flac"]).audio_codes[0].tolist()
-   print(json.dumps({"text": text, "language": "cmn", "audio_codes": codes}, ensure_ascii=False))   # one line of train.jsonl
+   with open("train.jsonl", "a", encoding="utf-8") as rows:
+       rows.write(json.dumps({"text": text, "language": "cmn", "audio_codes": codes}, ensure_ascii=False) + "\n")
    ```
 
 4. **Each clip is one line** of `train.jsonl` or `dev.jsonl`: a JSON object with `text`, `language` (here `"cmn"`) and `audio_codes`, a list that has 16 codes for each frame of 0.08 s. `dev.jsonl` holds clips that never train, with other texts.

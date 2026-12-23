@@ -506,14 +506,17 @@ class Draw(Work):
         self.same_steps(out, self.run_a, (0, 2, 4, 6, 8))
         self.assertFalse(os.path.lexists(out / R.LINK_CHECK))
 
-    def test_two_languages_at_once(self):
-        """One clip of twelve is in the second language, so most steps hold one language only: the first step, and the step
-        after a stop. Both rows end trained."""
+    def two(self) -> dict:
+        """What a run in two new languages asks for. Clip 11 of 12 is the only one in the second."""
         plan = self.dir / "two.json"
         plan.write_text(json.dumps({"names": {"cmn": 2087, "wuu": 2090}, "copy": {"cmn": "chinese", "wuu": "chinese"},
                                     "train": ["cmn", "wuu"]}))
-        asked = {"language_plan": plan, "train_jsonl": tl.write_jsonl(self.dir / "two.jsonl", data_rows(11, 0) + data_rows(1, 50, "wuu")),
-                 "dev_jsonl": None, "accumulate": 1}
+        clips = data_rows(11, 0) + data_rows(1, 50, "wuu")
+        return {"language_plan": plan, "train_jsonl": tl.write_jsonl(self.dir / "two.jsonl", clips), "dev_jsonl": None}
+
+    def test_two_languages_at_once(self):
+        """Most steps hold one language only: the first step, and the step after a stop. Both rows end trained."""
+        asked = self.two() | {"accumulate": 1}
         held = [11 in R.picks(1, 12, 2, s) for s in range(8)]
         self.assertEqual((held[0], held[6], any(held)), (False, False, True), "steps 1 and 7 hold no clip of the second language")
         whole, out = self.dir / "two", self.dir / "two-stopped"
@@ -525,6 +528,49 @@ class Draw(Work):
         self.same_steps(out, whole, (0, 2, 4, 6, 8))
         moved = (self.step(whole, 8)["rows"] != self.step(whole, 0)["rows"]).any(dim=1)
         self.assertEqual(moved.tolist(), [True, True])
+
+    def test_the_first_step_of_two_languages(self):
+        """The gradient is held to the languages of all the step's clips: the real code passes each kind of step, and a clip that
+        goes to another row is refused, at the first step and at the first after a stop."""
+        real, runs = R.RowDataset.__getitem__, iter(range(99))
+
+        def go(wrong=None, out=None, **changed):
+            """`wrong`: {clip: the row it goes to}."""
+            item = lambda data, i: real(data, i) | ({"language_id": wrong[i]} if wrong and i in wrong else {})
+            with mock.patch.object(R.RowDataset, "__getitem__", item):
+                return self.go(out or self.dir / f"first{next(runs)}", **{**self.two(), "steps": 1, "warmup": 1, **changed})
+
+        def seed(size, fits) -> int:
+            return next(s for s in range(1, 999) if fits(R.picks(s, 12, size, 0)))
+
+        late = seed(4, lambda ix: 11 in ix[2:])                      # the second language in the second half of a split batch
+        alone = seed(1, lambda ix: ix == [11])
+        without = seed(2, lambda ix: 11 not in ix)
+        one = {"batch_size": 1, "accumulate": 1}
+        for asked in ({"seed": late}, {"seed": alone, **one}, {"seed": without, "accumulate": 1}):
+            with self.subTest(asked=asked):
+                self.assertIn("DONE", go(**asked))
+        self.refused("[2087, 2090], and nothing else; it reached [2087].", go, {11: 2087}, seed=late)
+        self.refused("[2090], and nothing else; it reached [2087].", go, {11: 2087}, seed=alone, **one)
+        first = R.picks(without, 12, 2, 0)[0]
+        self.refused("[2087], and nothing else; it reached [2087, 2090].", go, {first: 2090}, seed=without, accumulate=1)
+        whole = self.dir / "first-whole"                             # and after a stop
+        go(out=whole, steps=3, seed=late, checkpoint_every=1)
+        (whole / R.DONE).unlink()
+        for n in (2, 3):
+            shutil.rmtree(R.step_dir(whole, n))
+        self.refused("step 2: the gradient must reach", go, dict.fromkeys(range(12), 2055), out=whole, steps=3, seed=late,
+                     checkpoint_every=1)
+
+    def test_a_language_without_a_clip_is_refused(self):
+        for clips, name in ((data_rows(4, 0), "wuu"), (data_rows(4, 0, "wuu"), "cmn")):
+            with self.subTest(name), mock.patch.object(R, "loaded", side_effect=AssertionError("the model loads")):
+                alone = tl.write_jsonl(self.dir / "alone.jsonl", clips)
+                self.refused(f'no clip in "{name}", which the plan trains', self.go, self.dir / "alone",
+                             **self.two() | {"train_jsonl": alone})
+        self.refused('not in a trained language, "cmn" and "wuu"', self.go, self.dir / "alone", **self.two() | {
+            "train_jsonl": tl.write_jsonl(self.dir / "alone.jsonl", data_rows(4, 0, "chinese"))})
+        self.assertFalse((self.dir / "alone").exists())
 
     def test_another_seed_is_another_run(self):
         self.go(self.dir / "seed2", seed=2)
@@ -565,9 +611,13 @@ class Draw(Work):
     def test_a_folder_that_is_no_checkpoint_or_no_run(self):
         out = self.dir / "extra"
         shutil.copytree(self.run_a, out)
-        shutil.copytree(R.step_dir(out, 8), out / "step-extra")
+        for name in ("step-extra", "step-7", "step-8"):
+            shutil.copytree(R.step_dir(out, 8), out / name)
+        self.assertEqual(R.steps_saved(out), [0, 2, 4, 6, 8])
         self.assertIn("is finished", self.go(out))
-        for words in ("{}", "[]", '{"settings": 1, "fingerprint": "x"}'):
+        whole = json.loads((out / R.RUN_JSON).read_text())
+        for words in ("{}", "[]", '{"settings": 1, "fingerprint": "x"}', '{"settings": {}, "fingerprint": "x"}',
+                      json.dumps({"settings": whole["settings"]})):
             with self.subTest(words):
                 (out / R.RUN_JSON).write_text(words)
                 self.refused(f"does not say what was trained. Delete {out} and train again", self.go, out)
@@ -635,7 +685,7 @@ class Refusals(Work):
             return d / name
 
         codes = lambda edit: clips(lambda r: r.update(audio_codes=edit(r["audio_codes"])))
-        named = 'A clip in the new language needs "language": "cmn"'
+        named = 'not in a trained language, "cmn". A clip that is in one says so in "language"'
         form = 'A row is a JSON object with "text", "language" (such as "cmn") and "audio_codes"'
         turn, scope = "Then write list(zip(*audio_codes))", "is not between 0 and 2047. Make the codes again"
         whole = "Give the folder of a finished merged model"
@@ -655,7 +705,7 @@ class Refusals(Work):
                 ("(first: line 1) are not JSON objects", {"train_jsonl": text("numbers.jsonl", "[1]\n")}),
                 (form, {"train_jsonl": clips(lambda r: r.pop("audio_codes"))}),
                 ("1 of 4 rows (first: line 3) have no text", {"dev_jsonl": clips(lambda r: r.pop("text"))}),
-                ('Add "language": "cmn"', {"train_jsonl": clips(lambda r: r.pop("language"))}),
+                ('Add "language" to each row that is in one: "cmn"', {"train_jsonl": clips(lambda r: r.pop("language"))}),
                 (named, {"train_jsonl": clips(lambda r: r.update(language="english"))}),
                 (named, {"train_jsonl": clips(lambda r: r.update(language="chinese"))}),
                 ("1 of 2 rows (first: line 3) have no text",

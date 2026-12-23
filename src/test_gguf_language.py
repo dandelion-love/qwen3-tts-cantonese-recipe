@@ -102,11 +102,15 @@ class LanguageTests(unittest.TestCase):
     def test_the_command_line_passes_it_on(self):
         for asked, sent in (([], None), (["--language", "ko"], "ko")):
             with self.subTest(asked=asked), contextlib.redirect_stdout(io.StringIO()), \
-                    mock.patch.object(sys, "argv", ["gguf_backend.py", "--key", "k", "--text", "line", *asked]), \
+                    mock.patch.object(sys, "argv", ["gguf_backend.py", "--key", "k", "--speaker", "s", "--text", "line", *asked]), \
                     mock.patch.object(gb, "render", return_value=([0.0], 24000, dict.fromkeys(
                         ("trimmed_seconds", "raw_seconds", "wall_seconds"), 0.0))) as render:
                 self.assertEqual(gb.main(), 0)
-                self.assertEqual(render.call_args.kwargs["language"], sent)
+                self.assertEqual(render.call_args.kwargs, {"speaker": "s", "language": sent})
+        with mock.patch.object(sys, "argv", ["gguf_backend.py", "--key", "k", "--text", "line", "--language", "klingon"]), \
+                mock.patch.object(gb, "require"), mock.patch.object(gb, "ensure_codec", return_value="/codec.gguf"), \
+                self.assertRaisesRegex(SystemExit, "klingon"):        # in words, without a traceback
+            gb.main()
 
     def test_cantonese_and_chinese_still_send_zh(self):
         for asked in ("chinese", "Chinese", "cantonese", "zh", "yue", ["chinese"], ("chinese", "chinese")):

@@ -795,8 +795,11 @@ def main() -> int:
     if args.text:
         if not args.key:
             raise SystemExit("--text needs --key naming a converted checkpoint")
-        y, sr, info = render(GGUF_CACHE / args.key, args.text,
-                             speaker=args.speaker, language=args.language)
+        try:
+            y, sr, info = render(GGUF_CACHE / args.key, args.text,
+                                 speaker=args.speaker, language=args.language)
+        except LanguageRefused as exc:
+            raise SystemExit(str(exc)) from None
         print(f"  {info['trimmed_seconds']:.2f} s speech "
               f"({info['raw_seconds']:.2f} s raw) in {info['wall_seconds']:.2f} s")
         if args.out:
