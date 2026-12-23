@@ -236,6 +236,15 @@ else
      Re-run with --reclone; if it persists the patch needs rebasing onto the pin."
 fi
 
+# 0002 takes languages from the model's own list. Without it a model that has Mandarin
+# on a row of its own cannot be asked for it.
+if "$CLI" --help 2>&1 | grep -q -- "a name the model lists"; then
+  say "verified: --language takes any name the model lists"
+else
+  die "the built binary's --language takes only its ten built-in names. 0002 did not
+     take effect. Re-run with --reclone; if it persists the patch needs rebasing onto the pin."
+fi
+
 # Refuse a build whose source changed while the compiler was running.
 [ "$(git -C "$SRC" rev-parse HEAD)" = "$SOURCE_HEAD" ] || die "source HEAD changed during build"
 [ "$(git -C "$SRC" diff --binary HEAD | sha256sum | cut -d' ' -f1)" = "$SOURCE_DIFF" ] || die "source changes changed during build"
