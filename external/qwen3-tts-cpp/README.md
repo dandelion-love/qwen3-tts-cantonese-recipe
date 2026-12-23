@@ -1,9 +1,10 @@
-# The GGUF runtime: upstream, plus one patch of our own
+# The GGUF runtime: upstream, plus two patches of our own
 
 `src/gguf_backend.py` renders through [qwen3-tts.cpp][up], which is MIT
 licensed and **not vendored here**. This directory holds the two things needed to
 reproduce the exact binary the recipe expects: the upstream commit it is pinned to, and
-the one patch applied on top.
+the patches applied on top, in order: `0001` adds `--serve` (below), and `0002` takes
+languages from the model's own list ([below](#0002-languages-from-the-models-own-list)).
 
     bash scripts/build_gguf_runtime.sh
 
@@ -71,3 +72,19 @@ renders for a faster path is the wrong trade when the results are listening test
 Adding `seed` to that struct is a two-line change and a far better upstream
 contribution than `--serve` is. If it lands, the right move is to drop this patch,
 bind the C API through `ctypes`, and delete the subprocess entirely.
+
+## 0002: languages from the model's own list
+
+Upstream compiles ten language names and their codec rows into `main.cpp`. The converter
+already writes the model's own list into the GGUF, from config.json's `codec_language_id`,
+but nothing read it. So a model trained with a row for Mandarin (`cmn`) could not be asked
+for it.
+
+With `0002`, `-l` takes `auto`, any name the loaded model lists, or one of the ten
+two-letter codes. A model with no list gets the ten built-in rows. A name the model does
+not have is refused before anything renders, naming what the model lists. The row used is
+on stderr: `Language: cmn (row 2087)`. `gguf_backend.language_code` reads the same list.
+
+**Rebuild after pulling this patch** (`bash scripts/build_gguf_runtime.sh`): a story read
+refuses a renderer whose patches differ from the checkout's. Never move or rename a built
+folder: the binary holds the absolute path of its own libraries.

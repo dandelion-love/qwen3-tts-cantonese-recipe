@@ -4,7 +4,7 @@ Everything runs on Linux or WSL with a CUDA card (the reference machine: a 12 GB
 
 ```bash
 pip install -r requirements.txt
-bash scripts/build_gguf_runtime.sh                 # qwen3-tts.cpp at the pinned commit + the --serve patch
+bash scripts/build_gguf_runtime.sh                 # qwen3-tts.cpp at the pinned commit + the two patches
 
 export RECIPE_WORK=~/recipe-work                   # everything the recipe writes; a native disk, never /mnt
 export TTS_BASE_MODEL=~/models/Qwen3-TTS-12Hz-1.7B-Base
@@ -98,3 +98,13 @@ released. `verify` reports its talkers as "not recorded" until they are.
 | `convert`'s Q4_0 step | 20 s (CPU) | `requant-check` on the published 1.7B q8_0 talker, under WSL |
 
 The other stages have not been timed one by one.
+
+## Render languages
+
+`src/gguf_backend.py` takes each of the ten languages Qwen3-TTS has an id for, by name or code: Chinese `zh`, English
+`en`, Japanese `ja`, Korean `ko`, German `de`, French `fr`, Russian `ru`, Spanish `es`, Italian `it`, Portuguese `pt`.
+`chinese`, `cantonese`, `zh` and `yue` all send `zh`, which v0.0.5 reads as Cantonese. A model can name more languages in
+its config's `codec_language_id`, and each is asked for by that name. `cmn` and `mandarin` are taken only by a model with
+Mandarin on a different row from Cantonese; v0.0.5 has none, so it refuses them. Any other name is refused with the list.
+Accepting a name says nothing about how well a checkpoint speaks that language. `python src/test_gguf_language.py` checks
+all of this without a trained model.

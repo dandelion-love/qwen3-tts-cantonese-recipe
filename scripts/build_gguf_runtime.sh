@@ -229,11 +229,23 @@ CLI="$BUILD/qwen3-tts-cli"
 # ---- verify ---------------------------------------------------------------
 # A build that succeeds and silently lacks --serve is the failure worth catching:
 # everything still works, at half the speed, with nothing to see.
-if "$CLI" --help 2>&1 | grep -q -- "--serve"; then
+# Read the help once, then search it: `--help | grep -q` under pipefail fails now and then (11 of 40 on a busy
+# machine), because grep leaves at the first match and the binary dies writing the rest.
+HELP="$("$CLI" --help 2>&1 || true)"
+if grep -q -- "--serve" <<<"$HELP"; then
   say "verified: --serve is present (resident mode available)"
 else
   die "the built binary has no --serve. The patch did not take effect.
      Re-run with --reclone; if it persists the patch needs rebasing onto the pin."
+fi
+
+# 0002 takes languages from the model's own list. Without it a model that has Mandarin
+# on a row of its own cannot be asked for it.
+if grep -q -- "a name the model lists" <<<"$HELP"; then
+  say "verified: --language takes any name the model lists"
+else
+  die "the built binary's --language takes only its ten built-in names. 0002 did not
+     take effect. Re-run with --reclone; if it persists the patch needs rebasing onto the pin."
 fi
 
 # Refuse a build whose source changed while the compiler was running.
