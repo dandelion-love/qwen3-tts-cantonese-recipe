@@ -17,12 +17,20 @@ WHAT IT DOES, and why it is more than `B @ A`:
      because a baked voice and a speaker encoder are two different ways to condition
      the model and shipping both produces one that does neither.
 
+A package whose training gave a language a row of its own carries those rows too, in
+`language_rows.safetensors` (at the top or in `lora_adapter/`) or among the rows of step
+2. They are rows of the same table as the voices. They are written, their names go into
+`config.json`, and `language_rows.json` in the output lists each row with its hash. A
+package that names a language whose row it does not carry is refused, by name: that
+language would speak on the base's row, as another language, and nothing would say so.
+
 Step 3 is the one people get wrong. The model card explains the consequence: the
 `custom_voice` export cannot be trained from, and reversing it needs the encoder
 weights restored AND the type set back, not either alone. Pass `--trainable` for that
-variant, which keeps the encoder and leaves the type as `base`.
+variant, which keeps the encoder and leaves the type as `base`. It keeps the language rows.
 
-THE VOICE WITHOUT THE CANTONESE. `--voice-only` does steps 2 and 3 and skips step 1: the
+THE VOICE WITHOUT THE CANTONESE. `--voice-only` does steps 2 and 3 for the voices alone
+and skips step 1 and the language rows: the
 base model's own weights, unchanged, speaking as this package's voices. It needs only
 `adapter_config.json` and `extra_tensors.safetensors`, and it speaks the languages the
 base speaks (Chinese is Mandarin there, not Cantonese). The result is compared with the
@@ -60,6 +68,9 @@ from safetensors import safe_open
 from safetensors.torch import save_file
 
 SPEAKER_ENCODER_PREFIX = "speaker_encoder."
+TABLE = "talker.model.codec_embedding.weight"            # voices and languages are rows of this table
+LANGUAGE_IDS = "talker_config.codec_language_id"
+LANGUAGE_FILES = ("language_rows.safetensors", "lora_adapter/language_rows.safetensors")
 NO_TARGET = ("adapter_config.json carries no _target_config; refusing to guess "
              "how the voice is baked. Re-run recover_lora.py to record it.")
 
@@ -84,6 +95,76 @@ def read_rows(adapter: Path) -> dict[str, tuple[torch.Tensor, torch.Tensor]]:
     return rows
 
 
+class Languages:
+    """The language rows and names a package adds to the base. `rows` is {row: vector}, `added` {name: row} for the
+    names the base lacks, `faults` every reason not to build. All empty for a package that adds none."""
+
+    def __init__(self, base_cfg: dict, adapter: Path, tgt: dict, extra: dict):
+        have = {k.lower(): r for k, r in (base_cfg.get("talker_config", {}).get("codec_language_id") or {}).items()}
+        self.files, self.rows, self.faults = {}, {}, []
+        said = [("adapter_config.json", tgt.get(LANGUAGE_IDS) or {})]
+        for rel in LANGUAGE_FILES:
+            if not (adapter / rel).exists():
+                continue
+            self.files[rel] = sha256(adapter / rel)
+            with safe_open(str(adapter / rel), framework="pt") as f:
+                said.append((rel, json.loads((f.metadata() or {}).get("codec_language_id", "{}"))))
+                for key in f.keys():
+                    name, _, row = key.rpartition(".")
+                    if name == TABLE and row.isdigit():
+                        self._carry(int(row), f.get_tensor(key), rel)
+                    else:
+                        self.faults.append(f"{rel}: {key} is not a row of {TABLE}")
+        names = {}
+        for where, ids in said:
+            for name, row in ids.items():
+                if names.setdefault(name.lower(), row) != row:
+                    self.faults.append(f"language {name!r} is row {names[name.lower()]} and, in {where}, row {row}")
+        self.added = {n: r for n, r in names.items() if have.get(n) != r}
+        self.names = {**have, **names}
+        if TABLE in extra:                               # a package may hold every changed row there, not the voices' alone
+            voices = set((tgt.get("talker_config.spk_id") or {}).values())
+            for row, values in zip(extra[TABLE][0].tolist(), extra[TABLE][1]):
+                if row in set(self.names.values()) - voices:
+                    self._carry(row, values, "extra_tensors.safetensors")
+        self.faults += [f"language {n!r} is row {r}, and the package does not carry row {r}"
+                        for n, r in sorted(self.added.items()) if r not in self.rows]
+        self.faults += [f"language row {r} is carried and no language name points at it"
+                        for r in sorted(set(self.rows) - set(self.names.values()))]
+
+    def _carry(self, row: int, values: torch.Tensor, where: str) -> None:
+        if row in self.rows and not torch.equal(self.rows[row].float(), values.float()):
+            self.faults.append(f"language row {row} has two different values, the second in {where}")
+        self.rows.setdefault(row, values)
+
+    def without(self, rows: dict) -> dict:
+        """`rows` with the language rows taken out: the voices alone."""
+        if TABLE not in rows or not self.rows:
+            return rows
+        idx, vals = rows[TABLE]
+        keep = torch.tensor([r not in self.rows for r in idx.tolist()])
+        rest = {k: v for k, v in rows.items() if k != TABLE}
+        return {**rest, TABLE: (idx[keep], vals[keep])} if bool(keep.any()) else rest
+
+    def beside(self, rows: dict) -> dict:
+        """`rows` with every language row in it."""
+        voices = self.without(rows)
+        if not self.rows:
+            return rows
+        order = sorted(self.rows)
+        idx, vals = torch.tensor(order), torch.stack([self.rows[r].float() for r in order])
+        if TABLE in voices:
+            idx, vals = torch.cat([voices[TABLE][0], idx]), torch.cat([voices[TABLE][1].float(), vals])
+        return {**voices, TABLE: (idx, vals)}
+
+    def record(self, table: torch.Tensor) -> dict:
+        """What was written: each row's names, and the sha256 of its bytes as they are in the built model."""
+        return {"tensor": TABLE, "dtype": str(table.dtype).removeprefix("torch."), "package_files_sha256": self.files,
+                "rows": {str(r): {"names": sorted(n for n, x in self.names.items() if x == r),
+                                  "sha256": hashlib.sha256(bytes(raw(table[r]).tolist())).hexdigest()}
+                         for r in sorted(self.rows)}}
+
+
 def voiced_config(model_cfg: dict, tgt: dict) -> dict:
     """The base's config with the baked voices named in it."""
     for k, v in tgt.items():
@@ -104,8 +185,11 @@ def raw(t: torch.Tensor) -> torch.Tensor:
 def voice_only_faults(base: Path, adapter: Path, built: Path) -> list[str]:
     """Every way `built` differs from the base other than the released voice rows, the dropped speaker encoder and
     the config that names the voices. Empty means it is the untouched base speaking as the released voices."""
-    rows = read_rows(adapter)
     tgt = json.loads((adapter / "adapter_config.json").read_text(encoding="utf-8")).get("_target_config") or {}
+    rows = read_rows(adapter)
+    base_cfg = json.loads((base / "config.json").read_text(encoding="utf-8"))
+    rows = Languages(base_cfg, adapter, tgt, rows).without(rows)
+    tgt.pop(LANGUAGE_IDS, None)                          # the untouched base keeps its own languages
     faults: list[str] = []
     same = 0
     if not rows:
@@ -146,7 +230,7 @@ def voice_only_faults(base: Path, adapter: Path, built: Path) -> list[str]:
             if moved:
                 faults.append(f"{k}: {len(moved)} other row(s) differ from the base, first {moved[:5]}")
     got_cfg = json.loads((built / "config.json").read_text(encoding="utf-8"))
-    want_cfg = voiced_config(json.loads((base / "config.json").read_text(encoding="utf-8")), tgt)
+    want_cfg = voiced_config(base_cfg, tgt)
     if not want_cfg.get("tts_model_size"):
         faults.append("config.json: tts_model_size is not set, so a converter may take it for the 0.6B model")
     if got_cfg != want_cfg:
@@ -222,6 +306,17 @@ def main() -> int:
                 deltas[stem[len("base_model.model."):] + ".weight"] = (B @ A) * scaling
 
     rows = read_rows(adapter)
+    model_cfg = json.loads((base / "config.json").read_text(encoding="utf-8"))
+    tgt = cfg.get("_target_config") or {}
+    languages = Languages(model_cfg, adapter, tgt, rows)
+    if args.voice_only:
+        rows = languages.without(rows)
+        tgt.pop(LANGUAGE_IDS, None)
+    elif languages.faults:
+        print("refusing to build from this package:\n  - " + "\n  - ".join(languages.faults), file=sys.stderr)
+        return 1
+    else:
+        rows = languages.beside(rows)
     if args.voice_only and not rows:
         print(f"no voice rows in {adapter / 'extra_tensors.safetensors'}; nothing to build", file=sys.stderr)
         return 2
@@ -266,7 +361,6 @@ def main() -> int:
     if sp.is_dir() and not (out / "speech_tokenizer").exists():
         shutil.copytree(sp, out / "speech_tokenizer")
 
-    model_cfg = json.loads((base / "config.json").read_text(encoding="utf-8"))
     if not args.trainable:
         # Both halves, together. Setting the type without dropping the encoder leaves
         # dead weights; dropping the encoder without setting the type gives you
@@ -277,11 +371,18 @@ def main() -> int:
         # an earlier version of this script inferred a bare list from a registry field
         # that looked similar. A list carries no index, so the baked voice the whole
         # export exists to deliver would have had nowhere to resolve to.
-        tgt = cfg.get("_target_config") or {}
         if "talker_config.spk_id" not in tgt:
             print(NO_TARGET, file=sys.stderr)
             return 1
         voiced_config(model_cfg, tgt)
+    if languages.rows and not args.voice_only:
+        model_cfg["talker_config"].setdefault("codec_language_id", {}).update(languages.added)
+        record = languages.record(built[TABLE])
+        (out / "language_rows.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+        for r, x in record["rows"].items():
+            print(f"language row {r}: {', '.join(x['names'])}  sha256 {x['sha256']}")
+    elif languages.rows:
+        print(f"left out: language rows {sorted(languages.rows)}, which are the Cantonese model's")
     (out / "config.json").write_text(json.dumps(model_cfg, indent=2), encoding="utf-8")
 
     # The package's README describes the Cantonese model, so a voice-only build does not carry it.
