@@ -733,7 +733,7 @@ def export(a) -> int:
     state = read_step(step_dir(run, a.step), record["fingerprint"])
     # A row that no clip has reached has an optimizer state of zeros, and is still the copy it began as.
     if a.step and (idle := [r for r, seen in zip(langs.trained, state["exp_avg_sq"].any(dim=1).tolist()) if not seen]):
-        raise RowTrainingError(f"no step up to {a.step} trained on a clip in {named(langs, idle)}: the export would give that "
+        raise RowTrainingError(f"no step up to {a.step} trained on a clip in {named(langs, idle)}: the export would give such a "
                                "name to a copy of another language. Export a later step, or train again with more clips in it")
     rows = state["rows"]
     table = table_of(start)
