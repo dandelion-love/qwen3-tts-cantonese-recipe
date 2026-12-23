@@ -30,14 +30,30 @@ python trainer/train_language_rows.py export --start MODEL --run RUN --step 200 
 ```
 
 - **The clips** are the public base's own Mandarin in the same voice, in the trainer's row format with `"language": "cmn"`. The base has not forgotten it, and its speech keeps the voice out of the question. Check each clip by reading it back and by which Chinese is spoken in it.
-- **Keep the first frames of each clip.** The base usually starts a clip with a few frames of near silence: 4 in the middle case, up to 15. Silence cut off the sound file must stay in `audio_codes`. In a run on 640 clips, 590 of them cut this way, the row spoke Mandarin on every clip that was judged, and two recognisers both missed the first character of the sentence in 15 of 86. They missed it together in none of the base's. The row's clips began at once, and the cut is the likely cause. With the text fed as the renderers feed it, the base gives the first two codes of such a cut clip almost no chance, a loss of 21 each, against 0.3 and 0.1 on the same clips whole. Whether a row trained on whole clips keeps the first character has not been tried yet.
+- **Keep the first frames of each clip.** The base usually starts a clip with a few frames of near silence: 4 in the middle case, up to 15. Silence cut off the sound file must stay in `audio_codes`. On 640 clips, 590 of them cut this way, the row spoke Mandarin but often lost the first character of a sentence. The same clips left whole and trained with the same settings gave a row that keeps it (table below). No speech had been cut off, only near silence: the voice still began 0.12 to 0.19 s into every cut clip. With the text fed as the renderers feed it, the base gives the first two codes of such a cut clip almost no chance, a loss of 21 each, against 0.3 and 0.1 on the same clips whole.
 - **Let the trainer check that.** `--opening_frames 2` logs the loss of the first two frames of the held-out clips, and `--max_opening_loss 3` refuses the clips before the first step if it is higher. In the trainer's own layout it was 22.8 on the cut clips and 0.47 on the whole ones. Only the held-out clips are checked, so make the training clips the same way. After a refusal the run folder is kept for the clips it refused: mend both sets, then give a new `--out` or delete the folder.
 - **Everything else stays as it was.** The export copies the model file, writes the row, and compares the two files byte for byte. A difference anywhere else removes the export. So Cantonese and the other languages need no new test of quality, only a check that the converted file still gives the same samples.
 - **`language_rows.safetensors`** in the export is what the adapter package needs to carry the row.
 - **Settings.** 300 steps of 8 clips at a learning rate of 3e-3, no weight decay, a checkpoint every 100 steps. In a try on the full-size v0.0.5 on a CPU (14 training clips, 8 others to measure, 15 steps of 4), the loss on the others began at 1.32. The base itself scores 0.92 on them. It reached 0.96 at a rate of 1e-3, 0.93 at 3e-3 and 0.90 at 1e-2, where the row had turned 64 degrees from its start.
 - **How many clips.** The gradients of single clips agreed closely in that try: about 30 clips give the first direction to within a tenth. A few hundred leave room for the later, smaller steps.
 - **The row's length** is held to the longest language row the model has (`--max_row_norm`), because the model has never read a longer one.
+- **Time and memory.** On a 12 GB RTX 3080 Ti, 300 steps took 71 and 75 s for two seeds, loading included, and 7.3 GB at the peak. The 640 clips had been made before that, in about 26 minutes with their checks.
 - **What the loss cannot say.** A low loss does not show that the model speaks Mandarin, or that it stops. Render each checkpoint, check which Chinese is spoken, and read it back. **No model has been released this way, and no row trained this way has been listened to.**
+
+### What one row gave the full-size v0.0.5
+
+60 new short Mandarin sentences, two takes each, rendered from q8_0 files with `hk_voice_343`. Two recognisers, Qwen3-ASR and whisper large-v3, read each take back.
+
+| | Cut clips, step 100 | Whole clips, seed 1, step 200 | Whole clips, seed 2, step 300 | The base |
+|---|---|---|---|---|
+| First character missed by both recognisers | 24 of 119 | 0 of 120 | 0 of 120 | 0 of 120 |
+| First character missed by whisper, whatever Qwen3-ASR wrote | 42 of 119 | 2 of 120 | 2 of 120 | 0 of 120 |
+| Takes heard as Mandarin | 115 of 120 | 120 of 120 | 120 of 120 | 120 of 120 |
+| Character error above the base's, Qwen3-ASR | +0.050 | -0.001 | +0.001 | |
+| Character error above the base's, whisper | +0.070 | +0.002 | +0.003 | |
+
+- **The other languages.** 39 takes for each seed gave the same samples as v0.0.5: 6 Cantonese, 6 with no language named, and 27 in the nine other languages.
+- **What this does not show.** The sentences are short and plain, and there is one voice and one language. A recogniser does not hear a click, a clipped consonant, a wrong tone or an accent. A row that loses its first character in 3 takes of 100 could still give 0 of 120, about 3 times in 100.
 
 `python trainer/test_train_language_rows.py` checks it on a tiny random model.
 
