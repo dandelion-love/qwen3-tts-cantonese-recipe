@@ -23,6 +23,8 @@ A package whose training gave a language a row of its own carries those rows too
 `config.json`, and `language_rows.json` in the output lists each row with its hash. A
 package that names a language whose row it does not carry is refused, by name: that
 language would speak on the base's row, as another language, and nothing would say so.
+So is a package whose `docs/recovery_report.json` lists a changed row it does not carry,
+which shows a lost row even when no name is left.
 
 Step 3 is the one people get wrong. The model card explains the consequence: the
 `custom_voice` export cannot be trained from, and reversing it needs the encoder
@@ -48,7 +50,7 @@ Verify what you built:
     python apply_adapter.py --base ... --adapter . --out ... --expect-sha256 <digest>
 
 The digest is of the model you BUILD, so the package cannot ship it -- `SHA256SUMS`
-covers the two files you were given. Record the digest from your first rebuild and
+covers the weight files you were given. Record the digest from your first rebuild and
 pin later ones to it; that is what makes the rebuild reproducible rather than merely
 repeatable. Pin it per machine and thread count: the weight change is a float product,
 and its last bits follow how many threads computed it. A `--voice-only` build has no
@@ -71,7 +73,8 @@ SPEAKER_ENCODER_PREFIX = "speaker_encoder."
 TABLE = "talker.model.codec_embedding.weight"            # voices and languages are rows of this table
 LANGUAGE_IDS = "talker_config.codec_language_id"
 LANGUAGE_FILES = ("language_rows.safetensors", "lora_adapter/language_rows.safetensors")
-NO_TARGET = ("adapter_config.json carries no _target_config; refusing to guess "
+REPORTS = ("recovery_report.json", "docs/recovery_report.json")      # packaging moves the first onto the second
+NO_TARGET = ("adapter_config.json carries no _target_config that names the voices; refusing to guess "
              "how the voice is baked. Re-run recover_lora.py to record it.")
 
 
@@ -97,12 +100,14 @@ def read_rows(adapter: Path) -> dict[str, tuple[torch.Tensor, torch.Tensor]]:
 
 class Languages:
     """The language rows and names a package adds to the base. `rows` is {row: vector}, `added` {name: row} for the
-    names the base lacks, `faults` every reason not to build. All empty for a package that adds none."""
+    names the base lacks, `trained` the rows the recovery report says training changed, the voices' too, and `faults`
+    every reason not to build. `rows` and `added` are empty for a package that adds no language. `tgt` is the package's
+    _target_config, None when it has none."""
 
-    def __init__(self, base_cfg: dict, adapter: Path, tgt: dict, extra: dict):
+    def __init__(self, base_cfg: dict, adapter: Path, tgt: dict | None, extra: dict):
         have = {k.lower(): r for k, r in (base_cfg.get("talker_config", {}).get("codec_language_id") or {}).items()}
         self.files, self.rows, self.faults = {}, {}, []
-        said = [("adapter_config.json", tgt.get(LANGUAGE_IDS) or {})]
+        said = [("adapter_config.json", (tgt or {}).get(LANGUAGE_IDS) or {})]
         for rel in LANGUAGE_FILES:
             if not (adapter / rel).exists():
                 continue
@@ -122,15 +127,25 @@ class Languages:
                     self.faults.append(f"language {name!r} is row {names[name.lower()]} and, in {where}, row {row}")
         self.added = {n: r for n, r in names.items() if have.get(n) != r}
         self.names = {**have, **names}
-        if TABLE in extra:                               # a package may hold every changed row there, not the voices' alone
-            voices = set((tgt.get("talker_config.spk_id") or {}).values())
-            for row, values in zip(extra[TABLE][0].tolist(), extra[TABLE][1]):
-                if row in set(self.names.values()) - voices:
-                    self._carry(row, values, "extra_tensors.safetensors")
+        held = extra[TABLE][0].tolist() if TABLE in extra else []
+        # Without a _target_config nothing says which rows are voices: such a package builds only as --trainable. With one,
+        # a row that is no voice's and no language's is a loss, also when it names no voice at all.
+        voices = None if tgt is None else tgt.get("talker_config.spk_id") or {}
+        for i, row in enumerate(held):                   # a package may hold every changed row there, not the voices' alone
+            if row in self.names.values() if voices is None else row not in voices.values():
+                self._carry(row, extra[TABLE][1][i], "extra_tensors.safetensors")
         self.faults += [f"language {n!r} is row {r}, and the package does not carry row {r}"
                         for n, r in sorted(self.added.items()) if r not in self.rows]
-        self.faults += [f"language row {r} is carried and no language name points at it"
+        self.faults += [f"row {r} is carried and no voice or language name points at it"
                         for r in sorted(set(self.rows) - set(self.names.values()))]
+        report = next((adapter / x for x in REPORTS if (adapter / x).exists()), None)
+        changed = json.loads(report.read_text(encoding="utf-8")).get("unexplained", []) if report else []
+        table = [x.get("changed_rows") for x in changed if x.get("tensor") == TABLE]
+        self.trained = {r for x in table for r in x or []}
+        if None in table:
+            self.faults.append(f"training changed rows of {TABLE} that {report.name} does not list")
+        self.faults += [f"training changed row {r} ({report.name}), and the package does not carry it"
+                        for r in sorted(self.trained - set(self.rows) - set(held))]
 
     def _carry(self, row: int, values: torch.Tensor, where: str) -> None:
         if row in self.rows and not torch.equal(self.rows[row].float(), values.float()):
@@ -185,10 +200,11 @@ def raw(t: torch.Tensor) -> torch.Tensor:
 def voice_only_faults(base: Path, adapter: Path, built: Path) -> list[str]:
     """Every way `built` differs from the base other than the released voice rows, the dropped speaker encoder and
     the config that names the voices. Empty means it is the untouched base speaking as the released voices."""
-    tgt = json.loads((adapter / "adapter_config.json").read_text(encoding="utf-8")).get("_target_config") or {}
+    tgt = json.loads((adapter / "adapter_config.json").read_text(encoding="utf-8")).get("_target_config")
     rows = read_rows(adapter)
     base_cfg = json.loads((base / "config.json").read_text(encoding="utf-8"))
     rows = Languages(base_cfg, adapter, tgt, rows).without(rows)
+    tgt = tgt or {}
     tgt.pop(LANGUAGE_IDS, None)                          # the untouched base keeps its own languages
     faults: list[str] = []
     same = 0
@@ -307,8 +323,8 @@ def main() -> int:
 
     rows = read_rows(adapter)
     model_cfg = json.loads((base / "config.json").read_text(encoding="utf-8"))
+    languages = Languages(model_cfg, adapter, cfg.get("_target_config"), rows)
     tgt = cfg.get("_target_config") or {}
-    languages = Languages(model_cfg, adapter, tgt, rows)
     if args.voice_only:
         rows = languages.without(rows)
         tgt.pop(LANGUAGE_IDS, None)
@@ -317,6 +333,9 @@ def main() -> int:
         return 1
     else:
         rows = languages.beside(rows)
+    if not args.trainable and "talker_config.spk_id" not in tgt:           # said before anything is written
+        print(NO_TARGET, file=sys.stderr)
+        return 1
     if args.voice_only and not rows:
         print(f"no voice rows in {adapter / 'extra_tensors.safetensors'}; nothing to build", file=sys.stderr)
         return 2
@@ -371,9 +390,6 @@ def main() -> int:
         # an earlier version of this script inferred a bare list from a registry field
         # that looked similar. A list carries no index, so the baked voice the whole
         # export exists to deliver would have had nowhere to resolve to.
-        if "talker_config.spk_id" not in tgt:
-            print(NO_TARGET, file=sys.stderr)
-            return 1
         voiced_config(model_cfg, tgt)
     if languages.rows and not args.voice_only:
         model_cfg["talker_config"].setdefault("codec_language_id", {}).update(languages.added)

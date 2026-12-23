@@ -111,6 +111,10 @@ class LanguageTests(unittest.TestCase):
                 mock.patch.object(gb, "require"), mock.patch.object(gb, "ensure_codec", return_value="/codec.gguf"), \
                 self.assertRaisesRegex(SystemExit, "klingon"):        # in words, without a traceback
             gb.main()
+        with mock.patch.object(sys, "argv", ["gguf_backend.py", "--key", "k", "--text", "line"]), \
+                mock.patch.object(gb, "require"), mock.patch.object(gb, "render", side_effect=RuntimeError("the renderer")), \
+                self.assertRaisesRegex(RuntimeError, "the renderer"):          # any other error keeps its traceback
+            gb.main()
 
     def test_cantonese_and_chinese_still_send_zh(self):
         for asked in ("chinese", "Chinese", "cantonese", "zh", "yue", ["chinese"], ("chinese", "chinese")):
