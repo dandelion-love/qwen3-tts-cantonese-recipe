@@ -207,6 +207,45 @@ class Training(Work):
                 for d in ("sub", "run-a"))
         self.assertFalse(torch.equal(a, b))
 
+    def test_the_opening_loss_is_the_first_frames(self):
+        """In one padded batch, against each clip scored alone, frame by frame, from the logits. Asking changes no step."""
+        rows = [json.loads(x) for x in self.dev_set.read_text().splitlines()]
+        with mock.patch.object(M, "Qwen3TTSTokenizer", tl.StubTokenizer):
+            model, processor = R.loaded(self.start, "cpu")
+        model = model.float()                                               # bf16: padding moves the last bits
+        data = R.RowDataset(rows, processor, model.config, languages=R.plan_for(self.plan, self.start))
+        batch, each = data.collate_fn([data[i] for i in range(len(rows))]), []
+        with torch.no_grad():
+            lg.attach_rows(model.talker.model.codec_embedding, [2087])
+            for i, r in enumerate(rows):
+                one = data.collate_fn([data[i]])
+                x = R.embeddings(model, one, VOICES["voice_a"])[:, :-1]
+                logp = model.talker(inputs_embeds=x, attention_mask=one["attention_mask"][:, :-1]).logits[0].log_softmax(-1)
+                at, codes = (one["codec_0_labels"][0, 1:] != -100).nonzero().flatten(), [f[0] for f in r["audio_codes"]]
+                self.assertEqual(one["codec_0_labels"][0, at + 1].tolist()[:-1], codes)
+                each.append([-float(logp[k, c]) for k, c in zip(at.tolist(), codes)])
+            mean = lambda n: float(np.mean([v for c in each for v in c[:n]]))
+            for n in (1, 2, 3):
+                got = R.losses(model, batch, VOICES["voice_a"], False, n)
+                self.assertEqual(got["opening_n"], n * len(rows))
+                self.assertAlmostEqual(float(got["opening"]) / got["opening_n"], mean(n), places=4)
+            self.assertNotIn("opening", R.losses(model, batch, VOICES["voice_a"], False))
+        self.assertGreater(min(abs(mean(1) - mean(2)), abs(mean(2) - mean(3))), 1e-3, "the check could not tell them apart")
+        asked, plain = self.dir / "opening2", self.dir / "opening0"
+        self.go(asked, steps=2, warmup=1, opening_frames=2)
+        self.go(plain, steps=2, warmup=1)
+        self.assertEqual(["opening" in self.log(r, "dev")[0] for r in (asked, plain)], [True, False])
+        row = lambda r: R.read_step(R.step_dir(r, 2), R.read_json(r / R.RUN_JSON)["fingerprint"])["rows"]
+        self.assertTrue(torch.equal(row(plain), row(asked)))
+
+    def test_a_run_from_before_the_opening_options_resumes(self):
+        """Its settings are what a run is known by, so the options are not among them when they are off."""
+        self.assertEqual(set(R.read_json(self.run_a / R.RUN_JSON)["settings"]), {
+            "format", "plan", "trained_rows", "codec_language_id", "start_sha256", "copy_from_sha256", "speaker", "speaker_row",
+            "train_sha256", "dev_sha256", "steps", "batch_size", "accumulate", "lr", "warmup", "seed", "max_row_norm",
+            "sub_talker_weight", "checkpoint_every"})
+        self.refused("Different: opening_frames", self.go, self.run_a, opening_frames=2)
+
     def test_a_starting_vector_from_another_checkpoint(self):
         other = self.dir / "other"
         shutil.copytree(self.base, other)
@@ -334,6 +373,24 @@ class Refusals(Work):
         self.refused("is not empty", self.go, out)
         with mock.patch.dict(os.environ, {"QWEN_ALLOW_CPU_TRAIN": "0"}):
             self.refused("no GPU", self.go, self.dir / "cpu")
+
+    def test_clips_that_begin_elsewhere(self):
+        """The limit is on the opening alone, the refused run trains no step, and asking without the parts is refused."""
+        self.go(self.dir / "seen", steps=1, warmup=1, opening_frames=2)
+        dev = self.log(self.dir / "seen", "dev")[0]
+        cut = self.dir / "cut"
+        self.refused("Were their first frames cut off?", self.go, cut, opening_frames=2, max_opening_loss=dev["opening"] - 0.05)
+        self.assertEqual((self.log(cut), R.steps_saved(cut)), ([], []))
+        self.go(self.dir / "whole", steps=1, warmup=1, opening_frames=2, max_opening_loss=dev["opening"] + 0.05)
+        self.assertEqual(len(self.log(self.dir / "whole")), 1)
+        real = R.losses
+        with mock.patch.object(R, "losses", lambda *a: {**real(*a), "opening": float("nan")}):
+            self.refused("Were their first frames cut off?", self.go, self.dir / "nan", opening_frames=2, max_opening_loss=1e9)
+        for extra in ({"max_opening_loss": 3.0}, {"opening_frames": -1}, {"opening_frames": 2, "max_opening_loss": -1.0}):
+            self.refused("--max_opening_loss needs --opening_frames", self.go, self.dir / "asked", **extra)
+        argv = ["train", "--start", self.start, "--language_plan", self.plan, "--speaker", "voice_a", "--train_jsonl", self.train_set,
+                "--out", self.dir / "asked", "--steps", 1, "--warmup", 1, "--seed", 1, "--opening_frames", 2, "--max_opening_loss", 3]
+        self.refused("--dev_jsonl", self.call, *argv)
 
     def test_a_gradient_that_reaches_something_else_stops_the_run(self):
         real = R.loaded

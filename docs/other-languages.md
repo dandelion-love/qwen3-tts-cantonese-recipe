@@ -24,11 +24,13 @@ A model already trained on one language can get another back without touching wh
 ```bash
 echo '{"names": {"cmn": 2087, "mandarin": 2087}, "copy": {"cmn": "chinese"}, "train": ["cmn"]}' > plan.json
 python trainer/train_language_rows.py train --start MODEL --language_plan plan.json --speaker hk_voice_343 \
-    --train_jsonl train.jsonl --dev_jsonl dev.jsonl --out RUN --seed 1          # the same command again resumes
+    --train_jsonl train.jsonl --dev_jsonl dev.jsonl --out RUN --seed 1 \
+    --opening_frames 2 --max_opening_loss 3                                      # the same command again resumes
 python trainer/train_language_rows.py export --start MODEL --run RUN --step 200 --out MODEL2
 ```
 
 - **The clips** are the public base's own Mandarin in the same voice, in the trainer's row format with `"language": "cmn"`. The base has not forgotten it, and its speech keeps the voice out of the question. Check each clip by reading it back and by which Chinese is spoken in it.
+- **Keep the first frames of each clip.** The base starts a clip with a few frames of near silence: 4 in the middle case, up to 15. Silence cut off the sound file must stay in `audio_codes`. In a run on 640 clips, 590 of them cut this way, the row spoke Mandarin on every clip that was judged and lost the first character of the sentence in 15 of 86. The base lost none. The base itself gives the first two codes of such a cut clip almost no chance, a loss of 21 each, against 0.3 and 0.1 on the same clips whole. `--opening_frames 2` logs that loss for the held-out clips, and `--max_opening_loss 3` refuses the clips before the first step if it is higher. Whether a row trained on whole clips keeps the first character has not been tried yet.
 - **Everything else stays as it was.** The export copies the model file, writes the row, and compares the two files byte for byte. A difference anywhere else removes the export. So Cantonese and the other languages need no new test of quality, only a check that the converted file still gives the same samples.
 - **`language_rows.safetensors`** in the export is what the adapter package needs to carry the row.
 - **Settings.** 300 steps of 8 clips at a learning rate of 3e-3, no weight decay, a checkpoint every 100 steps. In a try on the full-size v0.0.5 on a CPU (14 training clips, 8 others to measure, 15 steps of 4), the loss on the others began at 1.32. The base itself scores 0.92 on them. It reached 0.96 at a rate of 1e-3, 0.93 at 3e-3 and 0.90 at 1e-2, where the row had turned 64 degrees from its start.

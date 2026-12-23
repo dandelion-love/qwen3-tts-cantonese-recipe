@@ -32,6 +32,15 @@ far it has turned from the start.
 THE LEARNING RATE is 3e-3 with 8 clips a step, from a try on the full-size model (docs/other-languages.md): 1e-3 needed
 three times the steps for the same loss, and 1e-2 turned the row away from every row the model knows for little more.
 
+THE CLIPS HAVE TO BEGIN WHERE THE MODEL BEGINS. A model that made its own clip starts it with a few frames of near
+silence, almost always the same codes. If those frames are cut off the token stream, as edge silence is cut off audio,
+the first codes left are ones the model hardly ever says first. In a run on such clips the two first frames, of about
+47, held 45% of the loss, and the row learned to start in the middle of a sound: the first character was lost in one
+clip of six, while the loss kept falling. So train on the tokens from the first frame on. --opening_frames N puts the
+mean loss of each clip's first N frames in the log, and --max_opening_loss X refuses the clips before the first step if
+it is over X with the starting row. In that run, with N = 2, it was 22.8 on the cut clips and 0.47 on the same clips
+whole. It says only that the clips begin like the model does, not that a row trained on them will.
+
 THE DRAW. Which clips each step sees depends only on --seed and the step, so a killed run continues exactly where it
 was: give the same command again. A run folder made with other data, another model or other settings is refused.
 Checkpoints are a few tens of KB, so all of them are kept, step 0 included: that one is the untrained copy.
@@ -195,8 +204,9 @@ def embeddings(model, batch, speaker: int) -> torch.Tensor:
     return x
 
 
-def losses(model, batch, speaker: int, sub: bool) -> dict:
-    """Summed cross-entropies and their counts, so micro-batches of any size add up to the same mean."""
+def losses(model, batch, speaker: int, sub: bool, opening: int = 0) -> dict:
+    """Summed cross-entropies and their counts, so micro-batches of any size add up to the same mean. `opening`: also over
+    each clip's first so many frames, for the log alone."""
     dev = model.talker.device
     labels = batch["codec_0_labels"].to(dev)[:, 1:]             # logits[i] predicts token i + 1; not handed to the talker,
     out = model.talker(inputs_embeds=embeddings(model, batch, speaker)[:, :-1],         # which would shift them again
@@ -211,6 +221,9 @@ def losses(model, batch, speaker: int, sub: bool) -> dict:
         logits, _ = model.talker.forward_sub_talker_finetune(frames, out.hidden_states[0][-1][keep])
         got |= {"sub": ce(logits.float().reshape(-1, logits.size(-1)), frames[:, 1:].reshape(-1), reduction="sum"),
                 "sub_n": int(frames[:, 1:].numel())}
+    if opening:
+        first = (labels != -100) & ((labels != -100).cumsum(1) <= opening)
+        got |= {"opening": ce(out.logits.detach().float()[first], labels[first], reduction="sum"), "opening_n": int(first.sum())}
     return got
 
 
@@ -295,7 +308,9 @@ def settings(a, langs: lg.Languages) -> dict:
             "train_sha256": lg._sha256(a.train_jsonl), "dev_sha256": lg._sha256(a.dev_jsonl) if a.dev_jsonl else None,
             "steps": a.steps, "batch_size": a.batch_size, "accumulate": a.accumulate, "lr": a.lr, "warmup": a.warmup,
             "seed": a.seed, "max_row_norm": a.max_row_norm, "sub_talker_weight": a.sub_talker_weight,
-            "checkpoint_every": a.checkpoint_every}
+            "checkpoint_every": a.checkpoint_every,
+            # Absent when they are off, as in the runs made before they existed: those still resume.
+            **{k: v for k in ("opening_frames", "max_opening_loss") if (v := getattr(a, k))}}
 
 
 def train(a) -> int:
@@ -305,6 +320,9 @@ def train(a) -> int:
     if min(a.steps, a.batch_size, a.accumulate, a.checkpoint_every) < 1 or not a.lr > 0 or not 1 <= a.warmup <= a.steps:
         raise RowTrainingError("--steps, --batch_size, --accumulate and --checkpoint_every are at least 1, --lr is over "
                                "0, and --warmup is between 1 and --steps")
+    if a.opening_frames < 0 or a.max_opening_loss < 0 or a.max_opening_loss and not (a.opening_frames and a.dev_jsonl):
+        raise RowTrainingError("--max_opening_loss needs --opening_frames, which says what the opening is, and --dev_jsonl, "
+                               "which it is measured on")
     langs = plan_for(a.language_plan, a.start)
     rows = read_rows(a.train_jsonl, langs)
     dev = read_rows(a.dev_jsonl, langs) if a.dev_jsonl else []
@@ -383,12 +401,18 @@ def train(a) -> int:
         tot = {}
         for i in range(0, len(dev), a.batch_size):
             batch = dev_data.collate_fn([dev_data[j] for j in range(i, min(i + a.batch_size, len(dev)))])
-            for k, v in losses(model, batch, speaker, True).items():
+            for k, v in losses(model, batch, speaker, True, a.opening_frames).items():
                 tot[k] = tot.get(k, 0) + float(v)
-        note(kind="dev", step=step, talker=tot["talker"] / tot["talker_n"], sub=tot["sub"] / tot["sub_n"], rows=len(dev))
+        opening = {"opening": tot["opening"] / tot["opening_n"]} if a.opening_frames else {}
+        note(kind="dev", step=step, talker=tot["talker"] / tot["talker_n"], sub=tot["sub"] / tot["sub_n"], rows=len(dev), **opening)
+        return opening.get("opening")
 
     if not saved:
-        score_dev(0)
+        cost = score_dev(0)
+        if a.max_opening_loss and not cost <= a.max_opening_loss:
+            raise RowTrainingError(f"the first {a.opening_frames} frames of the --dev_jsonl clips cost the starting row {cost:.1f} "
+                                   f"a frame, over --max_opening_loss {a.max_opening_loss:g}: they do not begin as this model "
+                                   "begins a clip. Were their first frames cut off?")
         save_step(run, 0, param, optimizer, fingerprint, langs)
     size, bounded = a.batch_size * a.accumulate, 0
     for step in range(done, a.steps):
@@ -563,6 +587,9 @@ def main(argv=None) -> int:
     t.add_argument("--seed", type=int, required=True)
     t.add_argument("--max_row_norm", type=float, help="0 for no bound; default the longest language row --start names")
     t.add_argument("--sub_talker_weight", type=float, default=0.0)
+    t.add_argument("--opening_frames", type=int, default=0, help="log the held-out loss of each clip's first N frames too")
+    t.add_argument("--max_opening_loss", type=float, default=0.0,
+                   help="refuse the clips if that loss is over this before the first step (0: do not ask)")
     e = sub.add_parser("export", help="the starting model with a saved step's rows and names in it")
     e.add_argument("--start", required=True)
     e.add_argument("--run", required=True)
