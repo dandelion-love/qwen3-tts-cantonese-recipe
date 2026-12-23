@@ -942,6 +942,9 @@ def train():
     if args.language_plan:
         try:
             langs = lg.load(args.language_plan, args.init_model_path)
+            if args.full_ft and args.full_ft_scope == "code_predictor" and langs.trained:
+                parser.error("the language plan trains rows of the talker's codec table, which --full_ft_scope "
+                             "code_predictor freezes: use another scope, or a plan with no `train`")
             with open(args.train_jsonl, encoding="utf-8") as _fh:
                 langs.check_rows((json.loads(line) for line in _fh), args.train_jsonl)
             if args.replay_jsonl:
@@ -1072,6 +1075,7 @@ def train():
         config = AutoConfig.from_pretrained(args.init_model_path)
 
         # The plan's rows, written into the starting weights before anything reads them.
+        held_rows = None
         if langs is not None:
             try:
                 _copied = langs.write_copies(qwen3tts.model.talker.model.codec_embedding.weight)
@@ -1167,6 +1171,14 @@ def train():
                     "full_ft_load_dtype": str(load_dtype),
                     "full_ft_text_embedding_frozen_params": n_text_frozen,
                 })
+            if langs is not None:
+                # After the scope, which sets requires_grad on every parameter. The whole codec table trains here, so
+                # the languages the plan does not train are held at their values (languages.HeldRows).
+                _table = train_model.talker.model.codec_embedding
+                if _table.weight.requires_grad:
+                    held_rows = lg.HeldRows(_table, langs.held)
+                if langs.trained:
+                    lg.attach_rows(_table, langs.trained)
         else:
             train_model = get_peft_model(qwen3tts.model, lora_config)
 
@@ -1769,6 +1781,8 @@ def train():
                         _grad_norm = accelerator.clip_grad_norm_(model.parameters(), 1.0)
                         _step_lr = scheduler.get_last_lr()[0]    # the rate this update is taken at
                         optimizer.step()
+                        if held_rows is not None:
+                            held_rows.restore()
                         scheduler.step()          # ← Warmup happens here
                         optimizer.zero_grad()
                         optimizer_steps += 1
@@ -1966,8 +1980,8 @@ def train():
                 else:
                     unwrapped.merge_adapter()
                     state_dict = clean_merged_state_dict(unwrapped)
-                    if langs is not None and langs.trained:
-                        lg.fold_rows(state_dict, langs.trained)
+                if langs is not None and langs.trained:
+                    lg.fold_rows(state_dict, langs.trained)
 
                 # Update config
                 with open(os.path.join(args.init_model_path, "config.json"), 'r', encoding='utf-8') as f:
@@ -2017,6 +2031,8 @@ def train():
                 # got. full_ft_state_dict additionally casts back to bf16, the
                 # dtype of all 480 tensors in the base checkpoint.
                 state_dict = full_ft_state_dict(unwrapped)
+                if langs is not None and langs.trained:
+                    lg.fold_rows(state_dict, langs.trained)
             else:
                 # SAVE THE ADAPTER BEFORE THE MERGE, because merge_and_unload() folds
                 # the adapters into the base modules IN PLACE and returns that base.

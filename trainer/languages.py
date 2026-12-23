@@ -21,8 +21,8 @@ THE PLAN is one JSON object. Every key is optional; `{}` only turns the per-row 
                             that already has one is an alias.
     copy                    {target: source}, each a name or a row number. Vectors written before training, all read
                             from the starting checkpoint first, so {"cmn": "chinese", "chinese": 2062} moves both.
-    train                   [name]. Rows trained with the adapters. The adapters never reach the embedding table, so a
-                            row not named here stays frozen.
+    train                   [name]. Rows trained beside the rest. Every other language row stays frozen: the adapters
+                            never reach the embedding table, and a full fine-tune, which does, holds them (HeldRows).
     train_lr_scale          The trained rows' learning rate over --lr. Default 1.
     primary_language        The language of --train_jsonl rows that carry no `language` field.
     primary_untagged_share  The share of those rows left with no language, so that prompt is rehearsed too. Default 0.
@@ -42,6 +42,13 @@ ever and no amount of data could separate them.
 CHAINED PHASES. A second phase starts from the first one's export, where row 2055 is no longer the base's. Copying it
 again would replace Mandarin with Cantonese. So the copies run once: a starting checkpoint that already carries every
 name in the plan is taken as done, and a copy onto a row that is in use is refused.
+
+FULL FINE-TUNING (--full_ft) trains the whole codec table under the scopes `talker` and `all`. The plan's trained rows
+are the same fp32 parameter there as under LoRA, whatever --full_ft_precision and --full_ft_optimizer are, and every
+other language row gets no gradient and keeps its value bit for bit. The scope `code_predictor` freezes the talker, so a
+plan that trains rows is refused with it; a plan with no `train` works.
+
+    python trainer/languages.py PLAN.json START_CHECKPOINT [ROWS.jsonl ...]     check a plan, and rows, without training
 """
 from __future__ import annotations
 
@@ -50,6 +57,7 @@ import json
 import os
 import random
 import re
+import sys
 
 import torch
 
@@ -143,6 +151,11 @@ class Languages:
             problems.append(f"{ref!r} is neither a known language name nor a language row ({lo} to {hi - 1})")
             return None
         return row
+
+    @property
+    def held(self) -> list:
+        """The language rows a run must not change: every named one the plan does not train."""
+        return [r for r in self.rows if r not in self.trained]
 
     # ------------------------------------------------------------------------------------------------ rows of data
     def id_of(self, name):
@@ -238,7 +251,7 @@ def attach_rows(embedding: torch.nn.Embedding, rows) -> torch.nn.Parameter:
     The table is bf16. One of its values is about 0.03, where bf16's neighbours are 1.2e-4 apart, so an update at
     learning rate 1e-4 or less mostly rounds away. The parameter is fp32 and accumulates; the forward casts it to
     the table's dtype, so training sees exactly the value the export writes. Attach AFTER get_peft_model, which
-    freezes every parameter it did not add."""
+    freezes every parameter it did not add; under --full_ft, after apply_full_ft_scope, which sets every parameter."""
     rows = [int(r) for r in rows]
     param = torch.nn.Parameter(embedding.weight.detach()[rows].clone().float())
     embedding.register_parameter(ROWS_PARAM, param)
@@ -251,6 +264,29 @@ def attach_rows(embedding: torch.nn.Embedding, rows) -> torch.nn.Parameter:
 
     embedding.register_forward_hook(swap)
     return param
+
+
+class HeldRows:
+    """Language rows a full fine-tune must not move, in a table that trains. The forward cuts their gradient. That is not
+    enough: weight decay still shrinks a row with no gradient, and stochastic rounding turns that into changed values. So
+    `restore` writes the starting values back after every optimizer step."""
+
+    def __init__(self, embedding: torch.nn.Embedding, rows):
+        self.embedding, self.rows = embedding, [int(r) for r in rows]
+        self.values = embedding.weight.detach()[self.rows].clone()
+
+        def cut(module, inputs, output):
+            held = torch.isin(inputs[0], torch.tensor(self.rows, device=inputs[0].device))
+            return torch.where(held.unsqueeze(-1), output.detach(), output)
+
+        embedding.register_forward_hook(cut)
+
+    @torch.no_grad()
+    def restore(self) -> None:
+        w = self.embedding.weight
+        if self.values.device != w.device:              # accelerate moves the model after this is built
+            self.values = self.values.to(w.device)
+        w[self.rows] = self.values
 
 
 def _table_key(state_dict: dict) -> str:
@@ -376,10 +412,12 @@ def _sha256(path: str) -> str:
 
 def fingerprint(langs: Languages | None, train_jsonl: str, replay_jsonl: str | None, replay_share: float) -> dict | None:
     """What decides which rows train and on which prefix. A resume compares it: the data generator's state proves the
-    order of the indices, and says nothing about what an index means."""
+    order of the indices, and says nothing about what an index means. The names and the trained rows are what a scorer
+    needs to turn a step checkpoint into an export (src/score_checkpoints.py)."""
     if langs is None:
         return None
-    return {"plan": langs.plan, "train_jsonl_sha256": _sha256(train_jsonl),
+    return {"plan": langs.plan, "codec_language_id": langs.ids, "trained_rows": langs.trained,
+            "train_jsonl_sha256": _sha256(train_jsonl),
             "replay_jsonl_sha256": _sha256(replay_jsonl) if replay_jsonl else None,
             "replay_share": replay_share if replay_jsonl else 0.0}
 
@@ -393,3 +431,27 @@ def check_resume(saved: dict | None, now: dict | None) -> None:
     raise SystemExit("RESUME refused: not the run that wrote the checkpoint. Different: " + ", ".join(
         f"{k} ({saved.get(k)} then, {now.get(k)} now)" for k in sorted(set(saved) | set(now))
         if saved.get(k) != now.get(k)))
+
+
+def main(argv) -> int:
+    """Check a plan against a starting checkpoint, and rows against the plan, as the trainer will: seconds, no model."""
+    if len(argv) < 2:
+        print("usage: python trainer/languages.py PLAN.json START_CHECKPOINT [ROWS.jsonl ...]", file=sys.stderr)
+        return 2
+    try:
+        langs = load(argv[0], argv[1])
+        for path in argv[2:]:
+            with open(path, encoding="utf-8") as fh:
+                rows = [json.loads(line) for line in fh]
+            langs.check_rows(rows, path)
+            print(f"{path}: {langs.counts(rows)}")
+    except (LanguagePlanError, OSError) as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    print(f"language plan ok: {langs.ids}, trained rows {langs.trained}"
+          + (", copies already in this checkpoint" if langs.applied_before else ""))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

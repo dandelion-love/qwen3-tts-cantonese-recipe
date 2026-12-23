@@ -17,6 +17,14 @@ The renderer names a language with one row of the codec table in the prompt. v0.
 - **Cost.** Every Cantonese row still trains once, so an epoch grows by 1 / (1 - `replay_share`): a language phase of 7.0 h on a 12 GB RTX 3080 Ti becomes about 8.2 h at 0.15, for replay clips of the same length. Memory follows the longest clip, which is 14.8 s in v0.0.5's Cantonese set: keep replay clips under it.
 - **Resuming** (`--resume_from`) restores the mixed order and refuses other data or another plan.
 
+## Which runs take a plan
+
+- **Every way to start a training.** `recipe.py train-lang`, `train-spk` and `run --profile` read the same table and pass the same plan. The speaker phase is refused if its plan is not the language phase's. `recipe.py check`, the first stage of a run, checks the plan and the replay rows against the base before the data stages start.
+- **`run --profile`** also needs the replay rows pinned: `replay_sha256` in the profile's `pins`, or `"record"` for a build that establishes it.
+- **Full fine-tuning** (`--full_ft`), with any `--full_ft_precision` and `--full_ft_optimizer`, with or without `--freeze_text_embedding` and `--offload_master`. There the whole codec table trains, so the trainer holds every language row the plan does not train: it gets no gradient, and its value is written back after every step. `--full_ft_scope code_predictor` freezes the talker, so it refuses a plan that trains a row.
+- **Both sizes.** The two bases share the row numbers. The plan is checked against the checkpoint it starts from, and a row that is in use there is never overwritten.
+- **`recipe.py score`** writes a saved step's trained row into the codec table, and the plan's names into the scoring copy's `config.json`.
+
 ## The prompt that trains, and the prompt that renders
 
 The trained prompt equals the one qwen_tts builds with `non_streaming_mode=True`, its default for a baked voice: all of the text comes first, then the audio. Streaming engines, qwen3-tts.cpp among them, and qwen_tts with `non_streaming_mode=False`, send the same prompt up to the first text token. They put `codec_bos` on that token, which is the last position of their prompt, and feed the rest of the text beside the audio. In the trained prompt that position holds `codec_pad`, and `codec_bos` comes after the text. The difference is not new and does not depend on the language: v0.0.5 was trained and is rendered the same two ways.

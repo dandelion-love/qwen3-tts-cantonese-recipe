@@ -40,9 +40,10 @@ import soundfile as sf
 import torch
 from safetensors.torch import load_file, save_file
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1] / "src")]
 import languages as lg  # noqa: E402
 import resume_position as rp  # noqa: E402
+import score_checkpoints as sc  # noqa: E402
 import sft_12hz_lora_mlflow as T  # noqa: E402
 import voice_bank as vb  # noqa: E402
 from dataset import TTSDataset  # noqa: E402
@@ -51,6 +52,11 @@ from qwen_tts.core.models.configuration_qwen3_tts import Qwen3TTSConfig  # noqa:
 from qwen_tts.inference.qwen3_tts_model import Qwen3TTSModel  # noqa: E402
 
 torch.set_num_threads(2)
+try:
+    import bitsandbytes  # noqa: F401
+    HAVE_BNB = True
+except ImportError:
+    HAVE_BNB = False
 CONVERTER = Path(os.environ.get("QWEN_TTS_CPP", Path.home() / ".qwen-tts-cpp")) / "src/scripts/convert_tts_to_gguf.py"
 if not CONVERTER.is_file():
     CONVERTER = Path(os.environ.get("QWEN_TTS_CPP", "")) / "scripts/convert_tts_to_gguf.py"
@@ -750,6 +756,174 @@ class OffAndResume(Work):
         for extra in (("--replay_jsonl", self.replay, "--replay_share", 0.2), ("--replay_jsonl", self.replay)):
             with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
                 trainer(self.dir / "refused", self.base, self.mixed, *extra)
+
+
+# ------------------------------------------------------------------------------------------- the full fine-tune
+# Every optimizer and precision --full_ft can build: (name, needs bitsandbytes, arguments).
+FULL = [("fp32 masters", False, ("--full_ft_precision", "bf16_master_fp32")),
+        ("fp32 masters, 8-bit moments", True, ("--full_ft_precision", "bf16_master_fp32", "--full_ft_optimizer", "adamw8bit")),
+        ("fp32 masters in host memory, 8-bit moments", True,
+         ("--full_ft_precision", "bf16_master_fp32", "--full_ft_optimizer", "adamw8bit", "--offload_master")),
+        ("stochastic rounding", True, ("--full_ft_precision", "bf16_sr", "--full_ft_optimizer", "adamw8bit")),
+        ("plain bf16", False, ("--full_ft_precision", "bf16")),
+        ("fp32 weights", False, ("--full_ft_precision", "fp32"))]
+TEXT = "talker.model.text_embedding.weight"
+
+
+class FullFineTune(Work):
+    """--full_ft trains the whole codec table. The plan has to mean there what it means under LoRA."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.rows = write_jsonl(cls.dir / "ft.jsonl", make_rows(
+            cls.dir, ["chinese", None, "cmn", "chinese", "english", None, "chinese", "cmn"], first=400))
+        cls.replay = write_jsonl(cls.dir / "ft-replay.jsonl", make_rows(cls.dir, ["cmn", "korean", "french"], first=420))
+        cls.more = ("--replay_jsonl", cls.replay, "--replay_share", 0.2, "--full_ft")
+        cls.start = load_file(cls.base / "model.safetensors")
+
+    def configs(self):
+        for name, bnb, args in FULL:
+            if HAVE_BNB or not bnb:
+                yield name, args
+
+    def changed_languages(self, table) -> list:
+        want = self.start[TABLE].clone()
+        want[2087] = want[2055]
+        rows = [*sorted(set(BASE_LANGUAGES.values())), 2087]
+        return [r for r in rows if not torch.equal(table[r], want[r])]
+
+    def test_every_optimizer_trains_one_language_row_and_holds_the_rest(self):
+        _, lora = trainer(self.dir / "ft-lora", self.base, self.rows, *self.more[:-1], plan=PLAN)
+        for i, (name, args) in enumerate(self.configs()):
+            frozen = () if i in (1, 5) else ("--freeze_text_embedding",)
+            with self.subTest(name):
+                out = self.dir / f"ft{i}"
+                log, seen = trainer(out, self.base, self.rows, *self.more, *args, *frozen, plan=PLAN)
+                got = weights(out)
+                self.assertEqual(self.changed_languages(got[TABLE]), [2055])
+                self.assertEqual(got.keys(), self.start.keys())
+                self.assertEqual({v.dtype for v in got.values()}, {torch.bfloat16})
+                self.assertFalse((out / "final_merged" / "lora_adapter").exists())
+                self.assertEqual(json.loads((out / "final_merged" / "config.json").read_text())["talker_config"]
+                                 ["codec_language_id"], {**BASE_LANGUAGES, **PLAN["names"]})
+                # The run trained: the codec rows of the audio moved, and the text table did unless it was frozen.
+                self.assertFalse(torch.equal(got[TABLE][:2048], self.start[TABLE][:2048]))
+                self.assertEqual(torch.equal(got[TEXT], self.start[TEXT]), bool(frozen))
+                self.assertIn("LANGLOSS epoch=0", log)
+                # The same prompts, in the same order, as under LoRA, until the first update.
+                self.assertEqual(len(seen), len(lora))
+                if name != "fp32 weights":
+                    self.assertTrue(all(torch.equal(a, b) for a, b in zip(seen[:2], lora[:2])))
+
+    @unittest.skipUnless(HAVE_BNB, "bitsandbytes not installed (pip install -r requirements-8bit.txt)")
+    def test_plants_show_why_the_rows_are_held(self):
+        """Stochastic rounding turns weight decay on a row with no gradient into changed values, so without the restore
+        the frozen languages drift; without the gradient cut they train."""
+        args = (self.base, self.rows, *self.more, "--full_ft_precision", "bf16_sr", "--full_ft_optimizer", "adamw8bit",
+                "--lr", "0.1")
+        trainer(self.dir / "sr", *args, plan=PLAN)
+        self.assertEqual(self.changed_languages(weights(self.dir / "sr")[TABLE]), [2055])
+        with mock.patch.object(lg.HeldRows, "restore", lambda self: None):
+            trainer(self.dir / "sr-drift", *args, plan=PLAN)
+        self.assertGreater(len(self.changed_languages(weights(self.dir / "sr-drift")[TABLE])), 6)
+
+    def test_a_held_row_gets_no_gradient_and_the_others_keep_theirs(self):
+        emb = torch.nn.Embedding.from_pretrained(self.start[TABLE].float(), freeze=False)
+        plain = torch.nn.Embedding.from_pretrained(self.start[TABLE].float(), freeze=False)
+        ids = torch.tensor([[5, 2050, 2055, 2055, 2149, 3]])
+        held = lg.HeldRows(emb, [2050, 2087])
+        param = lg.attach_rows(emb, [2055])
+        for e in (emb, plain):
+            (e(ids) * torch.arange(6).view(1, 6, 1)).sum().backward()
+        self.assertTrue(torch.equal(emb(ids), plain(ids)))
+        self.assertEqual(emb.weight.grad[[2050, 2055]].abs().sum(), 0)
+        self.assertGreater(plain.weight.grad[2050].abs().sum(), 0)              # the check sees a gradient
+        self.assertTrue(torch.equal(emb.weight.grad[[5, 2149, 3]], plain.weight.grad[[5, 2149, 3]]))
+        self.assertTrue(torch.equal(param.grad[0], plain.weight.grad[2055]))
+        with torch.no_grad():
+            emb.weight += 1
+        held.restore()
+        self.assertTrue(torch.equal(emb.weight[[2050, 2087]], plain.weight[[2050, 2087]]))
+        self.assertTrue(torch.equal(emb.weight[2058], plain.weight[2058] + 1))
+
+    def test_a_resume_continues_from_the_trained_row(self):
+        """A full fine-tune does not restore its moments, so the resumed run is not the same draw. Its rows, its data and
+        its starting weights must still be the checkpoint's."""
+        for i, (name, args) in enumerate(self.configs()):
+            with self.subTest(name):
+                run = (self.base, self.rows, *self.more, *args, "--num_epochs", 2, "--checkpoint_every_steps", 3)
+                _, whole = trainer(self.dir / f"r{i}", *run, plan=PLAN)
+                _, first = trainer(self.dir / f"r{i}-cut", *run, plan=PLAN, kill_at=3)
+                ckpt = self.dir / f"r{i}-cut" / "resume" / "step-3"
+                log, rest = trainer(self.dir / f"r{i}-again", *run, "--resume_from", ckpt, plan=PLAN)
+                self.assertEqual((len(first), len(first) + len(rest)), (6, len(whole)))
+                self.assertTrue(torch.equal(rest[0], whole[6]), "the first batch after the resume")
+                self.assertEqual("re-seeded" in log, "masters" in name)
+                self.assertEqual(self.changed_languages(weights(self.dir / f"r{i}-again")[TABLE]), [2055])
+
+    def test_the_small_model(self):
+        """tts_model_size 0b6 goes through both kinds of training with a plan and stays 0b6."""
+        small = self.dir / "small"
+        subprocess.run(["cp", "-r", str(self.base), str(small)], check=True)
+        cfg = json.loads((small / "config.json").read_text())
+        (small / "config.json").write_text(json.dumps({**cfg, "tts_model_size": "0b6"}))
+        for kind, args in (("lora", ()), ("full", ("--full_ft", "--freeze_text_embedding", *FULL[0][2]))):
+            trainer(self.dir / f"small-{kind}", small, self.rows, *args, plan=PLAN)
+            out = json.loads((self.dir / f"small-{kind}" / "final_merged" / "config.json").read_text())
+            self.assertEqual((out["tts_model_size"], out["talker_config"]["codec_language_id"]["cmn"]), ("0b6", 2087))
+            self.assertEqual(self.changed_languages(weights(self.dir / f"small-{kind}")[TABLE]), [2055])
+
+    def test_the_code_predictor_scope(self):
+        """It freezes the talker: a plan that trains a row is refused, one that only names and tags works."""
+        scope = ("--full_ft", "--full_ft_scope", "code_predictor", "--sub_talker_weight", 0.3)
+        err = io.StringIO()
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(err):
+            trainer(self.dir / "cp-refused", self.base, self.rows, *scope, plan=PLAN)
+        self.assertIn("code_predictor freezes", err.getvalue())
+        trainer(self.dir / "cp", self.base, self.rows, *scope, plan={k: v for k, v in PLAN.items() if k != "train"})
+        got = weights(self.dir / "cp")
+        self.assertEqual(self.changed_languages(got[TABLE]), [])
+        self.assertTrue(any(not torch.equal(got[k], self.start[k]) for k in got if "code_predictor" in k))
+
+    def test_a_step_checkpoint_becomes_the_same_export(self):
+        """src/score_checkpoints.py turns a saved step into an export. At the last step that is the run's own export: the
+        rows are in the table and the names in the config, for an adapter run and for a full fine-tune."""
+        for kind, args, scale in (("lora", (), 4.0), ("full", ("--full_ft", *FULL[0][2]), None)):
+            out = self.dir / f"step-{kind}"
+            trainer(out, self.base, self.rows, *args, "--checkpoint_every_steps", 4, plan=PLAN)
+            step = out / "resume" / "step-4"
+            made = sc.materialize(step, self.base, self.dir / f"made-{kind}", scale)
+            got, want = load_file(made / "model.safetensors"), weights(out)
+            self.assertEqual(got.keys(), want.keys())
+            self.assertTrue(torch.equal(got[TABLE], want[TABLE]))
+            self.assertEqual(self.changed_languages(got[TABLE]), [2055])
+            if kind == "full":
+                self.assertTrue(same(got, want))
+            self.assertEqual(json.loads((made / "config.json").read_text())["talker_config"],
+                             json.loads((out / "final_merged" / "config.json").read_text())["talker_config"])
+            # PLANT: a state that does not say which rows it trained.
+            state = json.loads((step / "resume_state.json").read_text())
+            state["languages"].pop("trained_rows")
+            (step / "resume_state.json").write_text(json.dumps(state))
+            with self.assertRaisesRegex(SystemExit, "names 0"):
+                sc.materialize(step, self.base, self.dir / f"refused-{kind}", scale)
+
+
+class CheckPlan(Work):
+    def test_the_command_line_check(self):
+        """What `recipe.py check` runs before the data stages: the trainer's own refusals, in seconds."""
+        plan, bad = self.dir / "good.json", self.dir / "bad.json"
+        plan.write_text(json.dumps(PLAN))
+        bad.write_text(json.dumps({"names": {"cmn": 3000}}))
+        rows = write_jsonl(self.dir / "ok.jsonl", [{"language": "cmn"}, {"language": "English"}, {}])
+        odd = write_jsonl(self.dir / "odd.jsonl", [{"language": "klingon"}])
+        for args, code, words in (((plan, self.base, rows), 0, "language plan ok"), ((bad, self.base), 1, "not a language row"),
+                                  ((plan, self.base, odd), 1, "klingon"), ((plan, self.dir / "absent"), 1, "No such file")):
+            text = io.StringIO()
+            with contextlib.redirect_stdout(text), contextlib.redirect_stderr(text):
+                self.assertEqual(lg.main([str(a) for a in args]), code, text.getvalue())
+            self.assertIn(words, text.getvalue())
 
 
 if __name__ == "__main__":

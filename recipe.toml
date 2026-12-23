@@ -176,7 +176,8 @@ speaker_extra = []                                   # more trainer arguments fo
                                                      # ["--keep_step_checkpoints"] to score its steps
 min_free_mib = 10000                                 # refuse to start on a card with less free memory
 # EACH LANGUAGE UNDER ITS OWN ID (off; v0.0.5 was trained without it). docs/other-languages.md and
-# trainer/languages.py say what each key does. Uncommenting these lines is a different recipe.
+# trainer/languages.py say what each key does. Uncommenting these lines is a different recipe, and `run --profile` then
+# needs the replay rows pinned: replay_sha256 in the profile's pins.
 # replay_share = 0.15                                # the share of rows drawn from [paths].replay_set
 # [train.languages]
 # names = { cantonese = 2055, yue = 2055, cmn = 2087, mandarin = 2087 }
@@ -288,7 +289,7 @@ datasets = { language = "Common Voice yue 22.0", zhhk = "Common Voice zh-HK 27.0
 # sha256 of each set's selected transcripts.tsv. "record": this build establishes it (no build since the register
 # filter was dropped has measured it); copy the value from records/select.json once a build is released.
 selection_sha256 = { language = "record", zhhk = "record", speaker = "record" }
-trainer_sha256 = "b1fa73080fdbf642f12dcc7adddd68fc82ce2e5254aeade634490dd58b36fa00"   # trainer/sft_12hz_lora_mlflow.py
+trainer_sha256 = "1e6ece84d5f3c343e39b01d7ad5b3039dffecfcfa4b464cfa043c886a994f510"   # trainer/sft_12hz_lora_mlflow.py
 runtime_pin = "16bb5afcd06311031c72a8488f8d59660dc2fb46"   # qwen3-tts.cpp, scripts/build_gguf_runtime.sh
 # The seed is [train].seed; the run refuses a profile without one.
 
