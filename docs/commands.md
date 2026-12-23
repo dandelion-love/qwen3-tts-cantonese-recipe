@@ -101,7 +101,8 @@ The other stages have not been timed one by one.
 
 ## Render languages
 
-`src/gguf_backend.py` takes each of the ten languages Qwen3-TTS has an id for, by name or code: Chinese `zh`, English
+`src/gguf_backend.py` takes each of the ten languages Qwen3-TTS has an id for, by name or code, as `--language` on its
+command line and as `language=` in `render()`: Chinese `zh`, English
 `en`, Japanese `ja`, Korean `ko`, German `de`, French `fr`, Russian `ru`, Spanish `es`, Italian `it`, Portuguese `pt`.
 `chinese`, `cantonese`, `zh` and `yue` all send `zh`, which v0.0.5 reads as Cantonese. A model can name more languages in
 its config's `codec_language_id`, and each is asked for by that name. `cmn` and `mandarin` are taken only by a model with

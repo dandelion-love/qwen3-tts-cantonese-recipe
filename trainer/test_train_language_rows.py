@@ -506,6 +506,26 @@ class Draw(Work):
         self.same_steps(out, self.run_a, (0, 2, 4, 6, 8))
         self.assertFalse(os.path.lexists(out / R.LINK_CHECK))
 
+    def test_two_languages_at_once(self):
+        """One clip of twelve is in the second language, so most steps hold one language only: the first step, and the step
+        after a stop. Both rows end trained."""
+        plan = self.dir / "two.json"
+        plan.write_text(json.dumps({"names": {"cmn": 2087, "wuu": 2090}, "copy": {"cmn": "chinese", "wuu": "chinese"},
+                                    "train": ["cmn", "wuu"]}))
+        asked = {"language_plan": plan, "train_jsonl": tl.write_jsonl(self.dir / "two.jsonl", data_rows(11, 0) + data_rows(1, 50, "wuu")),
+                 "dev_jsonl": None, "accumulate": 1}
+        held = [11 in R.picks(1, 12, 2, s) for s in range(8)]
+        self.assertEqual((held[0], held[6], any(held)), (False, False, True), "steps 1 and 7 hold no clip of the second language")
+        whole, out = self.dir / "two", self.dir / "two-stopped"
+        self.go(whole, **asked)
+        shutil.copytree(whole, out)
+        (out / R.DONE).unlink()
+        shutil.rmtree(R.step_dir(out, 8))
+        self.assertIn("RESUMED at step 6", self.go(out, **asked))
+        self.same_steps(out, whole, (0, 2, 4, 6, 8))
+        moved = (self.step(whole, 8)["rows"] != self.step(whole, 0)["rows"]).any(dim=1)
+        self.assertEqual(moved.tolist(), [True, True])
+
     def test_another_seed_is_another_run(self):
         self.go(self.dir / "seed2", seed=2)
         self.assertNotEqual((R.step_dir(self.dir / "seed2", 8) / R.STATE_FILE).read_bytes(),
@@ -524,7 +544,8 @@ class Draw(Work):
 
         for name, words, damage in (("flipped", "it is damaged", flip), ("foreign", "written by another run", foreign),
                                     ("gone", "it is damaged", lambda d: (d / R.STATE_FILE).unlink()),
-                                    ("cut", "is not valid JSON", lambda d: (d / R.STATE_JSON).write_text('{"step": 8'))):
+                                    ("cut", "is not valid JSON", lambda d: (d / R.STATE_JSON).write_text('{"step": 8')),
+                                    ("list", "it is damaged", lambda d: (d / R.STATE_JSON).write_text("[]"))):
             with self.subTest(name):
                 out = self.dir / name
                 shutil.copytree(self.run_a, out)
@@ -540,6 +561,17 @@ class Draw(Work):
                 shutil.rmtree(R.step_dir(out, 4))
                 self.assertIn("RESUMED at step 2", self.go(out))
                 self.same_steps(out, self.run_a, (0, 2, 4, 6, 8))
+
+    def test_a_folder_that_is_no_checkpoint_or_no_run(self):
+        out = self.dir / "extra"
+        shutil.copytree(self.run_a, out)
+        shutil.copytree(R.step_dir(out, 8), out / "step-extra")
+        self.assertIn("is finished", self.go(out))
+        for words in ("{}", "[]", '{"settings": 1, "fingerprint": "x"}'):
+            with self.subTest(words):
+                (out / R.RUN_JSON).write_text(words)
+                self.refused(f"does not say what was trained. Delete {out} and train again", self.go, out)
+                self.refused("Give the --out of a train command as --run", self.ship, out, 8, self.dir / "never")
 
 
 class Refusals(Work):
@@ -603,6 +635,7 @@ class Refusals(Work):
             return d / name
 
         codes = lambda edit: clips(lambda r: r.update(audio_codes=edit(r["audio_codes"])))
+        named = 'A clip in the new language needs "language": "cmn"'
         form = 'A row is a JSON object with "text", "language" (such as "cmn") and "audio_codes"'
         turn, scope = "Then write list(zip(*audio_codes))", "is not between 0 and 2047. Make the codes again"
         whole = "Give the folder of a finished merged model"
@@ -623,9 +656,13 @@ class Refusals(Work):
                 (form, {"train_jsonl": clips(lambda r: r.pop("audio_codes"))}),
                 ("1 of 4 rows (first: line 3) have no text", {"dev_jsonl": clips(lambda r: r.pop("text"))}),
                 ('Add "language": "cmn"', {"train_jsonl": clips(lambda r: r.pop("language"))}),
-                ("leave them out", {"train_jsonl": clips(lambda r: r.update(language="english"))}),
+                (named, {"train_jsonl": clips(lambda r: r.update(language="english"))}),
+                (named, {"train_jsonl": clips(lambda r: r.update(language="chinese"))}),
+                ("1 of 2 rows (first: line 3) have no text",
+                 {"train_jsonl": text("blank.jsonl", json.dumps(rows[0]) + '\n\n{"language": "cmn"}\n')}),
                 (turn, {"train_jsonl": codes(lambda c: list(zip(*c)))}),
                 (turn, {"train_jsonl": codes(lambda c: c[:1] + [c[1][:15]] + c[2:])}),
+                (turn, {"train_jsonl": codes(lambda c: [c[0] + [0]] + c[1:])}),
                 (turn, {"train_jsonl": codes(lambda c: [[0.5] * 16])}),
                 (turn, {"train_jsonl": codes(lambda c: c[0])}),
                 (scope, {"train_jsonl": codes(lambda c: c + [[0] * 15 + [2048]])}),
@@ -642,6 +679,15 @@ class Refusals(Work):
                     mock.patch.object(R, "loaded", side_effect=AssertionError("the model loads")):
                 self.refused(words, self.go, changed.get("out", out), **{k: v for k, v in changed.items() if k != "out"})
         self.assertFalse(out.exists(), "a refusal leaves no folder")
+
+    def test_a_byte_order_mark_is_read_over(self):
+        """Some Windows editors put one in front of the text."""
+        plan, clips = self.dir / "bom.json", self.dir / "bom.jsonl"
+        for new, old in ((plan, self.plan), (clips, self.train_set)):
+            new.write_bytes(b"\xef\xbb\xbf" + Path(old).read_bytes())
+        self.assertEqual(R.read_json(plan), PLAN)
+        langs = R.plan_for(plan, self.start)
+        self.assertEqual(R.read_rows(clips, langs, 2048), R.read_rows(self.train_set, langs, 2048))
 
     def test_the_rest(self):
         out = self.dir / "refused"
@@ -660,6 +706,8 @@ class Refusals(Work):
         self.assertEqual(list((self.dir / "linkless").iterdir()), [])
         with no_links, mock.patch.object(shutil, "copytree", side_effect=AssertionError("the model is copied")):
             self.refused(words, self.ship, self.run_a, 8, self.dir / "linkless-export")
+        with mock.patch.object(os, "symlink", side_effect=PermissionError(13, "Permission denied")):
+            self.refused("Give an --out in a folder you can write to", self.go, self.dir / "locked")
         half = self.dir / "half"
         shutil.copytree(self.run_a, half)
         shutil.rmtree(R.step_dir(half, 8))
@@ -731,6 +779,21 @@ class Refusals(Work):
 
         with mock.patch.object(R, "loaded", open_weight):
             self.refused("something other than the language row", self.go, self.dir / "leak")
+
+        def closed_row(*a):                                         # the clips go to the model as `chinese`: no row trains
+            return real_item(*a) | {"language_id": tl.BASE_LANGUAGES["chinese"]}
+
+        real_item = R.RowDataset.__getitem__
+        with mock.patch.object(R.RowDataset, "__getitem__", closed_row):
+            self.refused("languages, [2087], and nothing else; it reached []", self.go, self.dir / "closed")
+        real_losses = R.losses
+
+        def leaking(model, *a):                                     # a weight that opens after the first look
+            model.talker.model.norm.weight.requires_grad_(True)
+            return real_losses(model, *a)
+
+        with mock.patch.object(R, "losses", leaking):
+            self.refused("it reached [2087, 'talker.model.norm.weight']", self.go, self.dir / "late-leak")
 
     def test_a_frozen_weight_that_moves_stops_the_run(self):
         """For good: the same command and an export are refused too, until the folder is gone. The codec table is frozen as
@@ -844,6 +907,15 @@ class Export(Work):
                 ("not the starting model's folder", relink)):
             with self.subTest(words=words):
                 self.assertIn(words, "\n".join(self.faults(change)))
+
+    def test_the_starting_models_own_rows_are_kept(self):
+        """A row that only its own file tells of: one the public base names too."""
+        start, row = self.dir / "own", tl.BASE_LANGUAGES["english"]
+        shutil.copytree(self.start, start, symlinks=True)
+        langs = R.plan_for(self.plan, start)
+        self.assertEqual(R.package_rows(start, langs), [2087])
+        save_file({f"{TABLE}.{row}": load_file(start / "model.safetensors")[TABLE][row].clone()}, start / lg.ROWS_FILE)
+        self.assertEqual(R.package_rows(start, langs), sorted([row, 2087]))
 
     def test_a_bad_export_is_removed(self):
         real = lg.Languages.write_config

@@ -63,6 +63,7 @@ before, and is read back and compared with the table.
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import itertools
 import json
@@ -100,11 +101,18 @@ class RowTrainingError(SystemExit):
 def read_json(path, then: str = "Put the file back, or give the right path") -> dict:
     """`then`: what to do when it is not there or cannot be read."""
     try:
-        return json.loads(Path(path).read_text(encoding="utf-8"))
+        return json.loads(Path(path).read_text(encoding="utf-8-sig"))
     except OSError as exc:
         raise RowTrainingError(f"cannot read {path}: {exc.strerror}. {then}") from None
     except ValueError as exc:
         raise RowTrainingError(f"{path} is not valid JSON: {exc}. {then}") from None
+
+
+def read_run(run: Path, then: str) -> dict:
+    record = read_json(run / RUN_JSON, then)
+    if not isinstance(record, dict) or not isinstance(record.get("settings"), dict) or "fingerprint" not in record:
+        raise RowTrainingError(f"{run / RUN_JSON} does not say what was trained. {then}")
+    return record
 
 
 def write_json(path: Path, value) -> None:
@@ -144,6 +152,8 @@ def check_links(start, folder: Path) -> None:
         os.symlink(folder, link, target_is_directory=True)
         link.unlink()
     except OSError as exc:
+        if exc.errno == errno.EACCES:
+            raise RowTrainingError(f"cannot write in {folder} ({exc.strerror}). Give an --out in a folder you can write to") from None
         raise RowTrainingError(f"cannot make a symbolic link in {folder} ({exc.strerror}), and an export links to "
                                f"{Path(start) / 'speech_tokenizer'}. Give an --out on a disk that has links") from None
 
@@ -213,7 +223,7 @@ def read_rows(path, langs: lg.Languages, codes: int) -> list[dict]:
     """The clips of one file, refused by line if any could not be trained on. `codes`: how many a codebook has."""
     rows, at = [], []
     try:
-        with open(path, encoding="utf-8") as fh:
+        with open(path, encoding="utf-8-sig") as fh:
             for n, line in enumerate(fh, 1):
                 if line.strip():
                     try:
@@ -236,7 +246,8 @@ def read_rows(path, langs: lg.Languages, codes: int) -> list[dict]:
     refuse(lambda r: langs.id_of(r.get("language")) is None,
            f'name no language, so they are not in a trained language. Add "language": "{name}" to each row that is in it')
     refuse(lambda r: langs.id_of(r["language"]) not in langs.trained,
-           "are not in a trained language. They cannot reach the row: leave them out")
+           f'are not in a trained language. A clip in the new language needs "language": "{name}", also when another model '
+           "read it as `chinese`. Leave out the others: they cannot reach the row")
     refuse(lambda r: not isinstance(r.get("text"), str) or not r["text"].strip() or not r.get("audio_codes"),
            f"have no text or no audio codes. A row is {ROW_FORM}")
     refuse(lambda r: not isinstance(r["audio_codes"], list) or any(
@@ -358,6 +369,8 @@ def save_step(run: Path, step: int, param, optimizer, fingerprint: str, langs: l
 def read_step(folder: Path, fingerprint: str) -> dict:
     again = f"Delete {folder} and give the same train command again: it goes on from the checkpoint before it"
     state, path = read_json(folder / STATE_JSON, again), folder / STATE_FILE
+    if not isinstance(state, dict):
+        raise RowTrainingError(f"{folder / STATE_JSON} is not the file that was written: it is damaged. {again}")
     if state.get("fingerprint") != fingerprint:
         raise RowTrainingError(f"{folder} was written by another run. {again}")
     if not path.is_file() or lg._sha256(str(path)) != state.get("sha256"):
@@ -366,7 +379,7 @@ def read_step(folder: Path, fingerprint: str) -> dict:
 
 
 def steps_saved(run: Path) -> list[int]:
-    return sorted(int(p.name[5:]) for p in run.glob("step-*") if (p / STATE_JSON).is_file())
+    return sorted(int(p.name[5:]) for p in run.glob("step-*") if p.name[5:].isdecimal() and (p / STATE_JSON).is_file())
 
 
 def check_usable(run: Path) -> None:
@@ -441,7 +454,7 @@ def train(a) -> int:
     # A checkpoint someone deleted, because it was damaged, is made again, and so is every later one.
     saved = list(itertools.takewhile(steps_saved(run).__contains__, due))
     if (run / RUN_JSON).is_file():
-        was = read_json(run / RUN_JSON, f"Delete {run} and train again")["settings"]
+        was = read_run(run, f"Delete {run} and train again")["settings"]
         if was != asked:
             raise RowTrainingError(f"{run} holds another run. Different: " + ", ".join(
                 k for k in sorted(set(was) | set(asked)) if was.get(k) != asked.get(k))
@@ -559,10 +572,15 @@ def train(a) -> int:
             talker += float(got["talker"].detach()) / count
             subs += float(got["sub"].detach()) / sub_count if sub else 0.0
         if step == done:
+            # With two languages, a step's clips can all be in one of them. The other row then gets no gradient.
+            here = {langs.id_of(rows[j]["language"]) for j in ix}
+            moved = (param.grad != 0).any(dim=1).tolist() if param.grad is not None else []
+            reached = {row for row, m in zip(langs.trained, moved) if m}
             stray = [n for n, p in model.named_parameters() if p.grad is not None and p is not param]
-            if stray or param.grad is None or not bool((param.grad != 0).any(dim=1).all()):
-                raise RowTrainingError("the gradient must reach every trained row and nothing else; it reached "
-                                       f"{stray or 'too little'}. That is a fault in the code, not in the clips: undo any edit to it")
+            if stray or reached != here:
+                raise RowTrainingError(f"step {step + 1}: the gradient must reach the rows of its clips' languages, "
+                                       f"{sorted(here)}, and nothing else; it reached {sorted(reached) + stray}. That is a "
+                                       "fault in the code, not in the clips: undo any edit to it")
         if not math.isfinite(talker) or not bool(torch.isfinite(param.grad).all()):
             raise RowTrainingError(f"step {step + 1}: the loss or its gradient is not a number. Train with a lower --lr and a "
                                    "new --out. If it is step 1, the model is broken: build it again")
@@ -690,7 +708,7 @@ def export(a) -> int:
     from sft_12hz_lora_mlflow import start_export
     start, run, out = Path(a.start), Path(a.run), Path(a.out)
     check_usable(run)
-    record = read_json(run / RUN_JSON, "Give the --out of a train command as --run")
+    record = read_run(run, "Give the --out of a train command as --run")
     asked = record["settings"]
     if out.exists():
         raise RowTrainingError(f"{out} is already there. Give another --out, or delete it if you no longer need it")
