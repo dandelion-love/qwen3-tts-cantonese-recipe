@@ -212,6 +212,12 @@ class ApplyAdapterTests(unittest.TestCase):
                    f"{TABLE}::values": torch.stack([rows[r].float() for r in sorted(rows)])},
                   str(self.pkg / "extra_tensors.safetensors"))
 
+    def write_report(self, rows, rel="docs/recovery_report.json") -> None:
+        """recover_lora.py's record of the rows that training changed."""
+        (self.pkg / rel).parent.mkdir(exist_ok=True)
+        (self.pkg / rel).write_text(json.dumps({"unexplained": [{"tensor": OTHER, "carried_as": "NOT CARRIED"},
+                                                                {"tensor": TABLE, "changed_rows": rows}]}), encoding="utf-8")
+
     def packages(self, rows):
         """Every way a package can hold the rows, one after the other: (what, the files it takes them from)."""
         extra = (self.pkg / "extra_tensors.safetensors").read_bytes()
@@ -247,6 +253,30 @@ class ApplyAdapterTests(unittest.TestCase):
                 self.assertEqual(record["package_files_sha256"],
                                  {f: hashlib.sha256((self.pkg / f).read_bytes()).hexdigest() for f in files})
 
+    def test_a_package_without_a_target_config_is_refused_for_that(self):
+        want, _ = self.merged()
+        f = self.pkg / "adapter_config.json"
+        cfg = json.loads(f.read_text(encoding="utf-8"))
+        del cfg["_target_config"]
+        f.write_text(json.dumps(cfg), encoding="utf-8")
+        rc, said = self.run_script("--out", self.dir / "x")
+        self.assertEqual(rc, 1, said)
+        self.assertIn("carries no _target_config", said)
+        self.assertNotIn("no voice or language name points at it", said)
+        self.assertFalse((self.dir / "x").exists(), "refused before anything is written")
+        for left in ({}, {"tts_model_type": "custom_voice"}):  # the voices' rows are there, and their names are not
+            f.write_text(json.dumps({**cfg, "_target_config": left}), encoding="utf-8")
+            rc, said = self.run_script("--out", self.dir / "x", "--voice-only")
+            self.assertEqual((rc, "carries no _target_config that names the voices" in said), (1, True), said)
+            self.assertFalse((self.dir / "x").exists())
+        f.write_text(json.dumps(cfg), encoding="utf-8")
+        self.build("trainable", "--trainable")           # needs no voice names, and built before language rows existed
+        # One row in the languages' file, the other among the voices' rows: the names reach both.
+        self.write_file({3: want[TABLE][3]}, self.NAMES)
+        self.write_extra({1: want[TABLE][1]})
+        self.assertTrue(torch.equal(self.weights(self.build("both", "--trainable"))[TABLE], want[TABLE]))
+        self.assertEqual(sorted(json.loads((self.dir / "both" / "language_rows.json").read_text())["rows"]), ["1", "3"])
+
     def test_the_trainable_build_keeps_the_languages(self):
         want, _ = self.merged()
         self.write_file({1: want[TABLE][1], 3: want[TABLE][3]})
@@ -274,7 +304,10 @@ class ApplyAdapterTests(unittest.TestCase):
             "an alias of a row that is not there": (lambda: self.write_file(only(3)), ["'yue' is row 1, and the package"]),
             "a row left out of the voices' file": (lambda: (self.write_extra(only(1)), self.say_names(self.NAMES)),
                                                    ["'cmn' is row 3"]),
-            "a row no name reaches": (lambda: self.write_file(both, {"yue": 1}), ["row 3 is carried and no language"]),
+            "a row no name reaches": (lambda: self.write_file(both, {"yue": 1}), ["row 3 is carried and no voice or"]),
+            "a row among the voices' that no name reaches": (lambda: self.write_extra(only(3)), ["row 3 is carried and no"]),
+            "the file and the names left out": (lambda: self.write_report([1, 3, 5, 6]), ["training changed row 1 (",
+                                                                                         "training changed row 3 ("]),
             "two rows for one name": (lambda: (self.write_file(both), self.say_names({**self.NAMES, "cmn": 1})),
                                       ["'cmn' is row 1 and, in lora_adapter/language_rows.safetensors, row 3"]),
             "two values for one row": (lambda: (self.write_file(both), self.write_extra({1: both[3]})),
@@ -291,10 +324,28 @@ class ApplyAdapterTests(unittest.TestCase):
                     for x in says:
                         self.assertIn(x, said)
                     self.assertFalse((self.dir / "x").exists())
-            for rel in aa.LANGUAGE_FILES:
+            for rel in (*aa.LANGUAGE_FILES, *aa.REPORTS):
                 (self.pkg / rel).unlink(missing_ok=True)
             (self.pkg / "extra_tensors.safetensors").write_bytes(extra)
             (self.pkg / "adapter_config.json").write_bytes(cfg)
+
+    def test_a_report_that_agrees_changes_nothing(self):
+        want, _ = self.merged()
+        plain = self.build("plain")
+        self.write_report([5, 6])
+        self.assertEqual((self.build("again") / "model.safetensors").read_bytes(), (plain / "model.safetensors").read_bytes())
+        self.write_report([1, 3, 5, 6])
+        self.write_file({1: want[TABLE][1], 3: want[TABLE][3]})
+        self.assertTrue(torch.equal(self.weights(self.build("rows"))[TABLE], want[TABLE]))
+        self.write_report([5, 6], "recovery_report.json")     # a new report, not packaged yet, beside an older package's
+        (self.pkg / "lora_adapter" / "language_rows.safetensors").unlink()
+        self.build("new-report")
+
+    def test_voice_only_leaves_out_a_row_without_a_name(self):
+        plain = self.build("voice", "--voice-only")
+        self.write_extra({3: torch.ones(4)})
+        out = self.build("voice3", "--voice-only")
+        self.assertEqual((out / "model.safetensors").read_bytes(), (plain / "model.safetensors").read_bytes())
 
     def test_voice_only_leaves_the_languages_out(self):
         """The untouched base keeps its own languages, however the package holds the trained ones."""
