@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Per-epoch loss bookkeeping for sft_12hz_lora_mlflow.py, kept free of torch.
 
-WHY A SEPARATE FILE. BUG-TRAIN-001: the per-batch accounting sat indented under the
+WHY A SEPARATE FILE. The per-batch accounting once sat indented under the
 epoch-level STEPTIMES block, so it ran once per epoch against the last micro-batch.
 "Epoch N finished | Avg Loss" was one batch, and MLflow `train_loss` got at most one
 point per epoch. The optimisation was never affected; the record of it was.

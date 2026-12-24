@@ -129,7 +129,7 @@ THE SAME DRAW, WHERE IT CAN BE (resume_position.py). Beside the weights it recor
         state["languages"] = languages
     if voice_means is not None:
         # The voices' running means, so a resumed phase bakes the mean over EVERY clip it trained on, not only
-        # the batches after the restart (PR #161 review). Inside the atomic rename, like the weights.
+        # the batches after the restart. Inside the atomic rename, like the weights.
         _vt, _vm = voice_means.state()
         _st.save_file(_vt, os.path.join(tmp, voice_means.MEANS_FILE))
         state["voice_means"] = _vm
@@ -144,9 +144,10 @@ THE SAME DRAW, WHERE IT CAN BE (resume_position.py). Beside the weights it recor
     # it. A resume checkpoint sitting only on the training machine protects against a
     # crashed PROCESS and not against a deleted VM -- and --max-run-duration deletes
     # via the control plane without running any exit handler, so nothing publishes.
-    # protect_artifact.sh already exists for exactly this and is never fatal by design:
-    # losing the NEXT checkpoint because the last could not be uploaded is this failure
-    # inverted. Off-cloud it is a no-op, so local runs pay nothing.
+    # So a cloud run may set REPO_ROOT and put an upload script of its own at the path below
+    # (this repository ships none). It is never fatal by design: losing the NEXT checkpoint
+    # because the last could not be uploaded is this failure inverted. Without the script
+    # this is a no-op, so local runs pay nothing.
     #
     # The PUSH happens before the previous checkpoint is deleted, so there is never a
     # moment with no complete copy anywhere.
@@ -318,7 +319,7 @@ class _MasterWeights:
         # Pair each live model parameter with an fp32 shadow. AdamW is given the
         # shadows, so its state -- and therefore its arithmetic -- is fp32
         # throughout; the model keeps its bf16 parameters for forward and backward.
-        # EXP-013: offload_master puts the fp32 shadows -- and therefore every AdamW
+        # offload_master puts the fp32 shadows -- and therefore every AdamW
         # moment, since torch allocates them with zeros_like(p) -- in system RAM.
         # `.clone().float()` alone lands them beside the model, which is where the
         # 6.49 + 12.98 GiB in the memory table comes from.
@@ -331,7 +332,7 @@ class _MasterWeights:
         # per trainable parameter, 6.49 GiB at talker scope, live only inside the
         # step and invisible to any static accounting.
         #
-        # EXP-023's full_talker arm OOMed on precisely that allocation, twice, and
+        # A full fine-tune of the talker OOMed on precisely that allocation, twice, and
         # the arithmetic closes to three figures: 32.79 GiB live at the step, torch
         # reporting 38.12 GiB allocated and requesting 1.16 GiB more --
         # 38.12 - 32.79 = 5.33, and 5.33 + 1.16 = 6.49, one fp32 copy of the
@@ -376,7 +377,7 @@ class _MasterWeights:
         step are empty, so it would look fine and quietly reset momentum on every
         device change thereafter.
         """
-        # EXP-013: with offload on, the masters are SUPPOSED to be on the host and
+        # With offload on, the masters are SUPPOSED to be on the host and
         # must not be dragged back. Following the parameter is the whole point of
         # this method in the resident case and exactly wrong in the offloaded one.
         if getattr(self, "_offload_master", False):
@@ -397,13 +398,13 @@ class _MasterWeights:
         # The write-back is the only lossy operation, and it is lossy in the way
         # mixed precision is meant to be: the *accumulated* update survives in the
         # master even when a single step rounds away in the bf16 copy.
-        # EXP-013 OFFLOAD PATH. The fp32 masters and every AdamW moment live in
+        # THE OFFLOAD PATH. The fp32 masters and every AdamW moment live in
         # system RAM; only the gradient crossing and the weight write-back touch the
         # bus. Forward and backward are untouched and stay entirely on the GPU.
         #
         # This is what the memory table's 6.49 + 12.98 GiB of masters and moments
-        # buys back. Whether the PCIe round trip is affordable is the whole question
-        # EXP-013 exists to answer, and it is deliberately NOT predicted here.
+        # buys back. Whether the PCIe round trip is affordable is a question for a timed
+        # run on your card, and it is deliberately NOT predicted here.
         if getattr(self, "_offload_master", False):
             for p, master in self._pairs:
                 master.grad = (None if p.grad is None
@@ -682,13 +683,12 @@ def train():
                         help="Learning rate (LoRA typically needs 1e-4–3e-4; full FT uses ~2e-6)")
     parser.add_argument("--num_epochs", type=int, default=10)
     parser.add_argument("--speaker_name", type=str, default="hk_cantonese_speaker")
-    # SEVERAL VOICES IN ONE SPEAKER PHASE (2026-10-17, the owner: "train two voices into
-    # each"). Off by default, and off means the single voice at row 3000 named by
+    # SEVERAL VOICES IN ONE SPEAKER PHASE (2026-10-17). Off by default, and off means the single voice at row 3000 named by
     # --speaker_name, byte-identical to before. On, each row's `speaker_id` is its voice:
     # one running mean per voice, by the same arithmetic as the single voice, baked at
     # rows 3000, 3001, ... in sorted speaker_id order, every voice in spk_id. This
-    # replaces sft_12hz_lora_mlflow_multi_speaker.py, a fork that drifted twice and never
-    # had this file's loss fixes. See docs/multi-speaker-lora-export.md.
+    # replaces a separate multi-speaker fork of this trainer, which drifted twice and never
+    # had this file's loss fixes (voice_bank.py).
     parser.add_argument("--speakers_from_jsonl", action="store_true",
                         help="Bake one voice per distinct speaker_id in --train_jsonl, at "
                              "codec rows 3000, 3001, ... in sorted speaker_id order. "
@@ -725,10 +725,10 @@ def train():
                         help="How many leading optimiser steps the STEPTIME median "
                              "discards. The first steps include allocator growth and "
                              "kernel autotuning and are not representative. A "
-                             "pre-registered timing metric must state a number and "
-                             "this must match it -- EXP-014 registered 20 while the "
-                             "instrument used 5, and the raw times were not logged, "
-                             "so the registered median was not recomputable.")
+                             "timing metric fixed in advance must state a number and "
+                             "this must match it: one plan here said 20 while the "
+                             "trainer used 5, and the raw times were not logged, "
+                             "so the planned median could not be recomputed.")
     parser.add_argument("--warmup_ratio", type=float, default=0.1,
                         help="Fraction of total steps to use for linear LR warmup (default: 0.1 = 10%%)")
     parser.add_argument("--attn_implementation", type=str, default="sdpa",
@@ -755,7 +755,7 @@ def train():
     # trains real weights. Absent, nothing below fires and the LoRA path is
     # bit-for-bit what it was.
     parser.add_argument("--offload_master", action="store_true",
-                        help="EXP-013: hold fp32 master weights and AdamW moments "
+                        help="Hold fp32 master weights and AdamW moments "
                              "in system RAM. Forward and backward stay on the GPU; "
                              "only the gradient crossing and weight write-back use "
                              "the bus. Buys back the masters+moments share of VRAM "
@@ -868,9 +868,9 @@ def train():
                              "The LR schedule is sized to the truncated length, so a "
                              "short probe still warms up and anneals properly.")
     parser.add_argument("--mlflow_tracking_uri", type=str, default="http://localhost:5000")
-    # Owner, 2026-10-23: "If we ship, it means we don't have a reproducible recipe." Two trainings of one recipe on
-    # near-identical data lost 132 and 158 last characters (EXP-102/104: evaluation noise is about 4.5), and the
-    # shuffle was unseeded. --seed fixes the Python, NumPy and torch generators before the model loads (so the LoRA
+    # WHY A SEED (2026-10-23): a released model must have a recipe that can be repeated. Two trainings of one recipe on
+    # near-identical data lost 132 and 158 last characters (evaluation noise is about 4.5), and the shuffle was
+    # unseeded. --seed fixes the Python, NumPy and torch generators before the model loads (so the LoRA
     # init is fixed) and gives the DataLoader its own seeded generator (so the order is fixed). Absent, nothing
     # changes: the old unseeded behaviour is kept byte for byte.
     parser.add_argument("--seed", type=int, default=None,
@@ -981,7 +981,7 @@ def train():
         """Which of the two failures this is, named at the moment it happens.
 
         "no CUDA device" has two causes with two different fixes: the device is gone,
-        or the container cannot reach a device that is still there. On EXP-021 the
+        or the container cannot reach a device that is still there. On one cloud run the
         HOST reported a healthy L4 while the container saw nothing -- twice. Without
         this line the refusal sends the next reader to check a driver that was never
         the problem, which is where the last six hours went.
@@ -1007,14 +1007,14 @@ def train():
     # device, and with no CUDA it selects CPU and trains happily -- no error, no
     # warning, a plausible loss curve and a valid checkpoint at the end.
     #
-    # EXP-021 hit this on a cloud lane. The language phase ran on the GPU at 0.44
+    # One cloud run hit this. The language phase ran on the GPU at 0.44
     # s/step. The speaker phase that followed ran at 44.2 s/step -- exactly one hundred
     # times slower -- while the host reported 0% utilisation, 0 MiB used and no compute
     # processes: the container had lost the GPU between phases. Nothing failed. Had the
     # phase been short enough to finish, it would have produced a checkpoint, reported
     # success, and cost a hundred times the GPU-hours it should have.
     #
-    # check_bootstrap.py cannot catch this: it runs ONCE before the lane, and each
+    # A check before the run cannot catch this: it runs ONCE, and each
     # phase is a separate process that can lose the device after the gate has passed.
     # The only place that sees every phase is here.
     #
@@ -1041,7 +1041,7 @@ def train():
     )
 
     # A run whose name says "lora-r8" but which trained 1.9B real weights would
-    # poison the ledger, and the ledger is how this project decides anything. Likewise a
+    # poison the MLflow record, and that record is how runs are compared. Likewise a
     # multi-voice run is not named after a --speaker_name it does not bake.
     _voice_tag = (f"voices{len(voice_plan.slots)}" if voice_plan.multi
                   else args.speaker_name)
@@ -1348,9 +1348,9 @@ def train():
                 groups, lr=args.lr, weight_decay=0.01, eightbit=eightbit, masters=True,
                 offload_master=getattr(args, "offload_master", False))
             if getattr(args, "offload_master", False) and accelerator.is_main_process:
-                # EXP-013 names a void condition for exactly this: "the offload arm
-                # silently falls back to keeping shadows on the GPU -- the device of
-                # the master tensors must be asserted and logged, not assumed."
+                # An offload that silently falls back to keeping the shadows on the GPU
+                # would make its timing and memory numbers void, so the device of the
+                # master tensors is asserted and logged, not assumed.
                 devs = {str(m.device) for _, m in optimizer._pairs}
                 accelerator.print(f"offload_master: masters on {sorted(devs)}, "
                                   f"{len(optimizer._pairs)} tensors")
@@ -1467,7 +1467,7 @@ def train():
         else:
             _resume = rp.Position()
         _order_checked = not args.resume_from
-        # EXP-013 step-time state. A list plus a one-element list for the
+        # Step-time state. A list plus a one-element list for the
         # previous timestamp, so the closure below needs no `nonlocal`.
         _step_times = []
         _last_step = [time.perf_counter()]
@@ -1476,7 +1476,7 @@ def train():
         # One running mean per voice in the plan; a single-voice phase holds one.
         voice_means = vb.VoiceMeans(voice_plan.names)
         if args.resume_from:
-            # A phase that bakes a voice must continue its running means, or refuse (PR #161 review).
+            # A phase that bakes a voice must continue its running means, or refuse.
             accelerator.print("RESUME " + vb.resume_voice_means(
                 args.resume_from, voice_means, bakes=not args.keep_speaker_encoder))
 
@@ -1753,7 +1753,7 @@ def train():
                                               else None),
                                 languages=language_state,
                                 voice_means=voice_means)
-                        # EXP-013. Nothing in this trainer measured how long a step
+                        # THE STEP TIME. Nothing in this trainer used to measure how long a step
                         # takes, so a throughput question could only be answered by
                         # dividing total wall clock by the step count -- which buries
                         # a ~60 s model load in the number, the exact confound that
@@ -1778,7 +1778,7 @@ def train():
                                 f"STEPTIME step={optimizer_steps} last={_step_times[-1]:.3f}s")
 
                 # ONCE PER MICRO-BATCH, and BEFORE the max_steps break so the batch
-                # that completes the final optimiser step is counted. BUG-TRAIN-001:
+                # that completes the final optimiser step is counted. A bug fixed here:
                 # this block sat indented under the epoch-level STEPTIMES print below,
                 # so it ran once per epoch against the last micro-batch and every
                 # "Avg Loss" and MLflow train_loss point was a single batch. Moved,
@@ -1881,7 +1881,7 @@ def train():
                 if not args.full_ft:
                     unwrapped.unmerge_adapter()
 
-            # BUG-TRAIN-008: --max_steps ends the RUN. The batch loop breaks at the limit;
+            # --max_steps ends the RUN. The batch loop breaks at the limit;
             # without this every remaining epoch still started, ran a micro-batch (which
             # could take another optimiser step), fed the voice mean another clip and
             # wrote another export. The epoch the limit fell in keeps its summary and its
@@ -1915,8 +1915,8 @@ def train():
                 # 40-BYTE EMPTY HEADER into every checkpoint this project has ever
                 # exported. 27 of them, undetected for weeks, because nothing reads the
                 # file at run time. The adapters were never lost, only never written:
-                # each one was recoverable by SVD of merged-minus-base, which is what
-                # scripts/release/recover_lora.py had to do to ship the release.
+                # each one was recoverable by SVD of merged-minus-base, which is how
+                # an adapter had to be made for a release.
                 adapter_dir = os.path.join(final_dir, "lora_adapter")
                 unwrapped.save_pretrained(adapter_dir)
 
@@ -1932,7 +1932,7 @@ def train():
                         f"{_ad} holds ZERO tensors. The adapter was saved after the "
                         f"merge, or the model carried no adapter. This is the exact "
                         f"defect that produced 27 empty adapters; refusing to write a "
-                        f"28th. See docs/okf/operations/the-adapter-is-recoverable.md")
+                        f"28th.")
                 print(f"✅ LoRA adapter saved at {adapter_dir} ({_n} tensors)")
 
                 clean_model = unwrapped.merge_and_unload()

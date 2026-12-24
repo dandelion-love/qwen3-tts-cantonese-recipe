@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""BUG-TRAIN-001: prove the per-epoch accounting counts every micro-batch.
+"""Prove the per-epoch accounting counts every micro-batch.
 
 Runs with the standard library only (no torch, accelerate or qwen_tts):
 

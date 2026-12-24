@@ -3,10 +3,10 @@
 
 ONE CODE PATH FOR ONE VOICE AND FOR SEVERAL (2026-10-17). sft_12hz_lora_mlflow.py used
 to keep the voice as two module globals and write it inline at codec_embedding row 3000,
-twice, at the two export sites. Several voices per checkpoint lived in a separate fork,
-sft_12hz_lora_mlflow_multi_speaker.py, which drifted from the main trainer twice in one
+twice, at the two export sites. Several voices per checkpoint lived in a separate fork
+of the trainer, which drifted from the main trainer twice in one
 evening (a hardcoded sub-talker weight of 0.3, then each voice taken from ONE clip
-instead of the house mean: commits c2a15ad and 49b2908) and, read in full on 2026-10-17,
+instead of the mean over its clips) and, read in full on 2026-10-17,
 also lacked every loss fix the main trainer carries. The fix for a fork that drifts is
 not a better fork. Everything a voice needs now lives here and the main trainer calls it
 for every phase: a single voice is a plan with one entry at row 3000, several voices are
@@ -29,8 +29,8 @@ import torch
 
 START_SLOT = 3000
 
-# A NEUTRAL NAME, NEVER A PERSON'S. AGENTS.md forbids attaching a donor's real-world name
-# to a voice record. No pattern can tell a pseudonym from a name, so this cannot enforce
+# A NEUTRAL NAME, NEVER A PERSON'S. A donor's real-world name is never attached to a voice
+# record. No pattern can tell a pseudonym from a name, so this cannot enforce
 # that rule; it enforces the shape the project's pseudonyms already have (hk_voice_343,
 # cv_yue_v22, hk_cantonese_speaker) and refuses the shape a real name usually arrives in,
 # with a space. The rule itself is the caller's to keep.
@@ -229,8 +229,8 @@ class VoiceMeans:
 
     def state(self) -> tuple[dict, dict]:
         """(tensors, meta) that let a resume continue the SAME running means: each voice's fp32 mean and its clip
-        count. Without them a resumed phase bakes each voice from only the batches after the restart (PR #161
-        review), which is silent when every voice reappears and fatal when one does not."""
+        count. Without them a resumed phase bakes each voice from only the batches after the
+        restart, which is silent when every voice reappears and fatal when one does not."""
         tensors = {f"mean.{n}": self.mean[n].detach().cpu().float().contiguous() for n in self.names
                    if self.mean.get(n) is not None}
         return tensors, {"names": list(self.names), "count": {n: int(self.count[n]) for n in self.names}}
@@ -250,8 +250,8 @@ class VoiceMeans:
 
     def vectors(self) -> dict:
         """name -> the (d,) vector to bake. Refuses a voice that saw no clip: an export
-        with a row never written is the failure verify_multispeaker_export.py exists to
-        catch, and it is cheaper to refuse it here than to find it there."""
+        with a row never written looks like any other, and it is cheaper to refuse it here
+        than to find it in the finished file."""
         empty = [n for n in self.names if self.mean.get(n) is None]
         if empty:
             raise RuntimeError(f"no clip of voice(s) {empty} was seen before this export "

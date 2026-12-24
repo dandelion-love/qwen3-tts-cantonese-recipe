@@ -12,7 +12,7 @@ catch -- is required to fail.
 
 Covered here:
 * the single-voice path is byte-identical to the inline code it replaced, which is held
-  below VERBATIM from sft_12hz_lora_mlflow.py at ffee791 as the reference: the running
+  below VERBATIM from the trainer before voice_bank.py as the reference: the running
   mean at every step, config.json's bytes, and model.safetensors' bytes;
 * a one-speaker multi-voice plan produces the same spk_id, row, config bytes and
   safetensors bytes as the single-voice path;
@@ -23,9 +23,10 @@ Covered here:
   speaker the map does not name, a row with no speaker_id, two ids on one name, a name
   that is not a neutral identifier;
 * an export refuses an unseen voice, a slot past the table, and a table that is absent;
-* scripts/common/verify_multispeaker_export.py passes a two-voice fixture export made by
-  these functions, and FAILS one with a row never written, one whose map names a row
-  past the table, and one checked against the wrong count;
+* the lab's export verifier, which is not shipped here (without it these cases skip),
+  passes a two-voice fixture export made by these functions, and FAILS one with a row
+  never written, one whose map names a row past the table, and one checked against the
+  wrong count;
 * the trainer itself: every bake goes through voice_bank, and the flags refuse what they
   should before any model is loaded.
 
@@ -52,13 +53,13 @@ sys.path.insert(0, str(HERE))
 import voice_bank as vb  # noqa: E402
 
 TRAINER = HERE / "sft_12hz_lora_mlflow.py"
-VERIFY = REPO / "scripts" / "common" / "verify_multispeaker_export.py"
+VERIFY = REPO / "scripts" / "verify_multispeaker_export.py"
 D = 16          # embedding width of the fixtures; the real model's is 2048
 ROWS = 3072     # codec_embedding rows, as the real talker has
 
 
 # ---------------------------------------------------------------------------------------
-# THE REFERENCE: the single-voice code as it stood in sft_12hz_lora_mlflow.py at ffee791,
+# THE REFERENCE: the single-voice code as it stood in the trainer before voice_bank.py,
 # copied verbatim apart from the globals becoming a dict, `args` becoming parameters, and
 # the branch of a training path the recipe does not ship being dropped. Equality with this
 # is what "byte-identical" means.
@@ -311,7 +312,7 @@ class TwoSpeakers(unittest.TestCase):
                          {"hk_voice_343": False, "hk_voice_777": False})
 
     def test_red_the_first_clip_is_not_the_mean(self):
-        # The fork's pre-49b2908 method: one clip per voice.
+        # What the multi-speaker fork once did: one clip per voice.
         hand_a = torch.stack([x.float() for x in self.a]).mean(0)
         self.assertFalse(torch.allclose(self.a[0].float(), hand_a, atol=1e-6))
 
@@ -535,7 +536,7 @@ class TrainerFlagsRefuse(unittest.TestCase):
 
 
 class ResumeKeepsVoiceMeans(unittest.TestCase):
-    """PR #161 review (Codex P1): a resumed phase must bake the mean over every clip it trained on."""
+    """A resumed phase must bake the mean over every clip it trained on."""
 
     def _batches(self):
         g = torch.Generator().manual_seed(7)
