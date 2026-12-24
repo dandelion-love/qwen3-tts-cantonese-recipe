@@ -208,10 +208,10 @@ def voice_only_faults(base: Path, adapter: Path, built: Path) -> list[str]:
     tgt.pop(LANGUAGE_IDS, None)                          # the untouched base keeps its own languages
     faults: list[str] = []
     same = 0
-    if not rows:
-        faults.append("the package carries no voice rows")
-    if "talker_config.spk_id" not in tgt:
+    if not tgt.get("talker_config.spk_id"):              # absent, null or {}: no row is known to be a voice's
         faults.append(NO_TARGET)
+    elif not rows:
+        faults.append("the package carries no voice rows")
     with safe_open(str(base / "model.safetensors"), framework="pt") as fb, \
          safe_open(str(built / "model.safetensors"), framework="pt") as fo:
         want = {k for k in fb.keys() if not k.startswith(SPEAKER_ENCODER_PREFIX)}
@@ -333,7 +333,7 @@ def main() -> int:
         return 1
     else:
         rows = languages.beside(rows)
-    if not args.trainable and "talker_config.spk_id" not in tgt:           # said before anything is written
+    if not args.trainable and not tgt.get("talker_config.spk_id"):         # said before anything is written
         print(NO_TARGET, file=sys.stderr)
         return 1
     if args.voice_only and not rows:
