@@ -1057,7 +1057,7 @@ def stage_row_start(r: Recipe) -> None:
         rec["start_sha256"] = sha256(row_start(r) / "model.safetensors")
         if rec["start_sha256"] != pins["start_sha256"]:
             print("NOTE this v0.0.5 is not bit for bit the one the release's row was trained in, which is not published. "
-                  "The row you train will be a close one, not the release's (docs/rebuild-v0.0.6.md)")
+                  "The row you train will be another one, not the release's (docs/rebuild-v0.0.6.md)")
     r.record("row-start", rec)
 
 

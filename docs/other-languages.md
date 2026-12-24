@@ -64,7 +64,7 @@ What to know:
 - **`language_rows.safetensors`** in the export is what the adapter package needs to carry the row. It also holds the rows MODEL had gained before, so a second language does not lose the first. After step 0, a step that no clip of one of the languages has reached yet is refused: that row would still be the copy.
 - **Settings.** 300 steps of 8 clips at a learning rate of 3e-3, no weight decay, a checkpoint every 100 steps. The runs below used these. No other rate was trained to the end. The row's length is held to the longest language row the model has (`--max_row_norm`), because the model has never read a longer one.
 - **Clips, time and memory.** 557 clips trained and 83 were held out. To keep those 640, 1,032 were made, in about 26 minutes with their checks. On a 12 GB RTX 3080 Ti, 300 steps took 71 and 75 s for two seeds, loading included. The peak was 7.3 GB, with training clips of 4.1 s on average and 10.7 s at most. Longer clips need more.
-- **What the loss cannot say.** A low loss does not show that the model speaks Mandarin, or that it stops. Render each checkpoint, check which Chinese is spoken, and read it back. **No model has been released this way, and no row trained this way has been listened to.** That includes the two candidates for v0.0.6.
+- **What the loss cannot say.** A low loss does not show that the model speaks Mandarin, or that it stops. Render each checkpoint, check which Chinese is spoken, and read it back. **No model has been released this way yet.** The two candidates for v0.0.6 have not finished their listening checks.
 
 ### What one row gave the full-size v0.0.5
 
