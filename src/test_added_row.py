@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """A language's own row, from the sentences to the last check: every row-* stage on a small made-up model.
 
-    python src/test_added_row.py                 all of it, about two minutes
+    python src/test_added_row.py                 all of it, under a minute on a free machine
     python src/test_added_row.py Lines Clips     only those classes
 
 On the processor, and nothing to download. Every sentence here was made up for this test. WholeRun drives recipe.py itself
@@ -163,8 +163,12 @@ SMALL = {**RULES, "first": 12, "use": 24, "use_least": 8, "dev_least": 2, "wrong
 ROWS = rl.rows_of(rl.choose(WRITTEN, LINES)[0], LINES)
 
 
+CANTONESE = ("yue", "v0.0.6-start")          # the model folders whose `chinese` is Cantonese: of class Clips, and of a whole run
+
+
 class Speaks:
-    """In place of the renderer: silence, then noise as long as the text takes to say, and codes that belong to it."""
+    """In place of the renderer: silence, then noise as long as the text takes to say, and codes that belong to it. What a
+    Cantonese model says can be told from the sound: its noise lies above zero."""
     log = "Language: Chinese (row 2055)"
     dump = staticmethod(lambda flat, frames: {"frames": frames, "codebooks": 16, "codes": flat})
 
@@ -180,7 +184,8 @@ class Speaks:
         speech = round(len(texts[0]) * RULES["seconds_a_character"] * 12.5)
         frames = min(4 + speech + 3, int(start[start.index("--max-tokens") + 1]))
         sound = np.zeros(frames * 1920, np.float32)
-        sound[4 * 1920:(4 + speech) * 1920] = 0.1 * rng.standard_normal(len(sound[4 * 1920:(4 + speech) * 1920]))
+        said = sound[4 * 1920:(4 + speech) * 1920]
+        said[:] = 0.1 * rng.standard_normal(len(said)) + (0.2 if self.folder.name in CANTONESE else 0)
         flat = rng.integers(0, 2048, frames * 16).tolist()
         Path(start[start.index("--dump-generated-codes") + 1]).write_text(json.dumps(self.dump(flat, frames)))
         return [sound], 24000
@@ -212,9 +217,10 @@ class InProcess(rc.Machine):
             with mock.patch.object(steps, "_asr", lambda device: reader):
                 return rc.part_qwen(job)
         assert hidden, "SenseVoice runs on the processor"
+        import soundfile as sf
         with open(job["to"], "a", encoding="utf-8") as fh:
             for c in job["clips"]:
-                yue = Path(c["path"]).parent.name == "cantonese" and self.knows or Path(c["path"]).stem in self.wrong.get("yue", ())
+                yue = sf.read(c["path"])[0].mean() > 0.1 and self.knows or Path(c["path"]).stem in self.wrong.get("yue", ())
                 fh.write(json.dumps({"key": c["key"], "sound": rc.sha_file(c["path"]), "heard": self.hears(c["path"], part),
                                      "cantonese": 0.99 if yue else 0.01}) + "\n")
 
@@ -278,6 +284,15 @@ class Clips(Case):
         self.assertEqual(len(t), 14)
         self.assertIsNone(rc.drop_reason(t, good, {"qwen": t, "sensevoice": t[:-1]}, s))
         self.assertEqual(rc.drop_reason(t, good, {"qwen": t[:-1], "sensevoice": t}, s), "read back wrong")
+
+    def test_a_clip_s_seed_is_the_release_s(self):
+        # Another formula would make other clips on every machine, and nothing else here would say so.
+        self.assertEqual(rc.seed_of("made-up-line", RULES), 1589501453)
+
+    def test_the_two_models_are_not_taken_for_each_other(self):
+        c = self.clips()
+        c.machine.models = {"made": self.dir / "yue", "cantonese": self.dir / "base"}
+        self.refused("only 0 of the first 12 clips passed", c.go, {})
 
     def test_wrong_and_cantonese_clips_go_and_more_are_made(self):
         ids = [x["id"] for x in ROWS]
@@ -455,13 +470,26 @@ class Package(Case):
         self.assertEqual(rp.package_config(copy.deepcopy(got), {"chinese": 1, "cmn": 5}, "The/Base"), got)
         self.refused("names no voice", rp.package_config, {"_target_config": {}}, {}, "x")
 
-    def test_a_talker_is_known_by_the_end_of_its_name(self):
+    def test_a_talker_is_known_by_its_whole_name(self):
         for name, kind in (("qwen-talker-x-q8_0.gguf", "q8_0"), ("qwen-talker-x-q4_0.gguf", "q4_0"), ("adapter_config.json",) * 2,
-                           ("README.md", None)):
-            self.assertEqual(rp.what_it_is(Path(name)), kind)
-        want = dict.fromkeys((*rp.PACKAGE_FILES, "row", *rp.TALKERS), "0")
-        self.refused("not a file of the release", rp.last_check, [Path("README.md")], want, 5)
-        self.refused("no hash for q4_0", rp.last_check, [], {**want, "q4_0": ""}, 5)
+                           ("qwen-tokenizer-12hz-q8_0.gguf",) * 2, ("another-q8_0.gguf", None), ("my-qwen-talker-x-q8_0.gguf", None),
+                           ("qwen-talker-x-q8_0.gguf.part", None), ("qwen-talker-x-f16.gguf", None), ("README.md", None)):
+            with self.subTest(name):
+                self.assertEqual(rp.what_it_is(Path("a-q4_0.gguf") / name), kind)
+        want = dict.fromkeys((*rp.PACKAGE_FILES, "row", *rp.TALKERS, rp.CODEC_FILE), "0")
+        for name in ("README.md", "another-q8_0.gguf"):
+            self.refused("not a file that this check has a hash for", rp.last_check, [Path(name)], want, 5)
+        for name in ("q4_0", rp.CODEC_FILE):
+            self.refused(f"no hash for {name}", rp.last_check, [], {**want, name: ""}, 5)
+
+    def test_files_without_the_row_are_not_called_the_same(self):
+        for names, words in ((rp.WEIGHT_FILES, "adapter_model.safetensors, extra_tensors.safetensors are also v0.0.5's"),
+                             ([rp.CODEC_FILE], "qwen-tokenizer-12hz-q8_0.gguf is also v0.0.5's"),
+                             ([rp.CONFIG_FILE], "adapter_config.json only names the row")):
+            with self.subTest(names):
+                self.assertIn(f"does not show that the row is there: {words}. Check", rp.without_the_row(list(names)))
+                for one in (rp.ROWS_FILE, *rp.TALKERS):
+                    self.assertEqual(rp.without_the_row([*names, one]), "")
 
 
 # --------------------------------------------------------------------------------------------------- the stages, for real
@@ -476,6 +504,7 @@ except ImportError as e:
     MISSING = f"{e.name} is not installed"
 
 TINY = {**SMALL, "use": 16}
+CODEC = b"a stand-in: no stage here decodes a sound"
 
 
 def in_process(self, stage, cmd, cwd=None, env=None):
@@ -520,8 +549,8 @@ class WholeRun(Case):
         cls.archive = archive(cls.at / "cv.tar.gz", WRITTEN + COLLOQUIAL)
         cls.cache = cls.at / "gguf"
         cls.cache.mkdir()
-        (cls.cache / gb.CODEC_NAME).write_bytes(b"a stand-in: no stage here decodes a sound")
-        cls.config = cls.first_config()
+        (cls.cache / gb.CODEC_NAME).write_bytes(CODEC)
+        cls.config = cls.first = cls.first_config()
         # The first run knows only what has to be right from the start. What it makes is the release from here on.
         cls.first_error = cls.whole(cls.config, "first")
         if "stopped at row-verify" not in cls.first_error:
@@ -535,7 +564,8 @@ class WholeRun(Case):
         cfg["language_row"]["train"].update(steps=6, warmup=2, checkpoint_every=2, batch_size=2, max_opening_loss=100.0)
         prof = cfg["profile"]["v0_0_6"]
         prof["run"] = [s for s in prof["run"] if s != "check"]           # it only prints what is installed
-        prof["pins"].update(start_sha256="0" * 64, sentences_sha256=rl.sha(rl.body_of(ROWS)))
+        prof["pins"].update(start_sha256="0" * 64, sentences_sha256=rl.sha(rl.body_of(ROWS)),
+                            codec_sha256=rp.sha256(cls.cache / gb.CODEC_NAME))
         prof["pins"]["clips"].update(clips_sha256="0" * 64, train_sha256="0" * 64, dev_sha256="0" * 64, made=30)
         adapter = {n: rp.sha256(cls.adapter / n) for n in rp.WEIGHT_FILES}
         for c, step in zip(prof["candidates"].values(), (4, 6)):
@@ -606,11 +636,15 @@ class WholeRun(Case):
         self.assertIn("run stopped at row-verify: not the same", self.first_error)
         self.assertIn("candidate a: " + ", ".join(rp.PACKAGE_FILES[2:3]), self.first_error)
         self.assertIn("the first step that differs is row-start", self.first_error)
+        # Asked for again, as the page says to do after a stop, it does not turn into a run that is finished.
+        for _ in range(2):
+            self.assertEqual(self.whole(self.first, "first"), self.first_error)
+            self.assertEqual((self.said.count("finished already"), self.said.count("every stage finished")), (6, 0))
 
     def test_2_a_second_run_from_nothing_is_the_same(self):
         shutil.rmtree(self.cache)
         self.cache.mkdir()
-        (self.cache / gb.CODEC_NAME).write_bytes(b"stand-in")
+        (self.cache / gb.CODEC_NAME).write_bytes(CODEC)
         self.assertEqual(self.whole(self.config, "second"), "", self.said[-3000:])
         self.assertIn("the clips are the release's, code for code", self.said)
         self.assertIn("the package builds the model the row was exported into, bit for bit", self.said)
@@ -632,9 +666,29 @@ class WholeRun(Case):
         self.assertTrue((self.at / "second" / "row" / "start" / "speech_tokenizer").is_symlink())
         self.assertFalse((self.at / "second" / "row" / "rebuilt-a").exists())
         self.assertTrue((self.base / "speech_tokenizer" / "config.json").is_file())
-        # Asked for again, nothing is made again.
+        # Asked for again, nothing is made again, and the files are checked again.
         self.assertEqual(self.whole(self.config, "second"), "")
-        self.assertEqual(self.said.count("finished already"), 7)
+        self.assertEqual(self.said.count("finished already"), 6)
+        self.assertIn("same, as a candidate", self.said)
+        self.assertNotIn("The stage was not made again", self.said)
+        # One bit of one file, changed after that file had passed.
+        f = Path(json.loads((self.at / "second" / "records" / "row-convert.json").read_text())["talkers"]["a"]["q8_0"])
+        whole = f.read_bytes()
+        middle = len(whole) // 2
+        f.write_bytes(whole[:middle] + bytes([whole[middle] ^ 1]) + whole[middle + 1:])
+        try:
+            for _ in range(2):
+                self.assertIn("run stopped at row-verify: not the same: candidate a: q8_0 (log", self.whole(self.config, "second"))
+        finally:
+            f.write_bytes(whole)
+        # Another setting is not taken up by a finished folder, and the run says so.
+        self.assertEqual(self.whole(self.config, "second", row_start=str(self.at / "first" / "row" / "start")), "")
+        self.assertEqual(self.said.count("The stage was not made again"), 1)
+        self.assertIn("NOTE it started from the v0.0.5 put together here, and [paths].row_start is now ", self.said)
+        cfg = copy.deepcopy(self.config)
+        cfg["language_row"]["train"]["lr"] *= 2
+        self.assertEqual(self.whole(cfg, "second"), "")
+        self.assertEqual(self.said.count("NOTE second.json has changed since. The stage was not made again"), 6)
 
     def test_3_the_last_check_refuses_every_changed_file(self):
         """AC4. Each fault is the smallest one: one bit, or one byte, of a file that was right."""
@@ -666,6 +720,21 @@ class WholeRun(Case):
         start = self.cache / "v0.0.6-start" / "qwen-talker-v0.0.6-start-q8_0.gguf"
         self.refused("not the same", self.stage, "row-verify", "first", None, [start])                                    # v0.0.5's
         self.refused("not the same", self.stage, "row-verify", "first", None, [self.at / "adapter_config.json"])          # not there
+        # Everything a reader has in the folder of converted files, the sound codec too.
+        codec = self.cache / gb.CODEC_NAME
+        self.assertIn("same, as a candidate", self.stage("row-verify", "first", None, [*map(Path, talkers["a"].values()), codec]))
+        # Files that v0.0.5 has as well are right, and that is all.
+        for some in ([self.adapter / n for n in rp.WEIGHT_FILES], [codec]):
+            said = self.stage("row-verify", "first", None, some)
+            self.assertIn("candidate a and b (nothing is released yet)", said)
+            self.assertEqual(said.count("  also v0.0.5's\n"), len(some))
+            self.assertRegex(said.splitlines()[-1], "^right, but this does not show that the row is there: .* also v0.0.5's. Check ")
+        with open(codec, "ab") as fh:
+            fh.write(b" ")
+        try:
+            self.refused(f"not the same: candidate a and b: {gb.CODEC_NAME}", self.stage, "row-verify", "first", None, [codec])
+        finally:
+            codec.write_bytes(CODEC)
         cfg = copy.deepcopy(self.config)
         cfg["profile"]["v0_0_6"]["released"] = "a"
         self.assertIn("(the released one)", said := self.stage("row-verify", "first", cfg, [rows["a"]]))
@@ -689,6 +758,17 @@ class WholeRun(Case):
         for stage, needs in (("row-clips", "row-start"), ("row-train", "row-clips"), ("row-package", "row-train"),
                              ("row-convert", "row-package"), ("row-verify", "row-convert")):
             self.refused(f"run `recipe.py {needs} --profile v0_0_6` first", self.stage, stage, "x2")
+
+    def test_5_the_card_stages_refuse_a_card_that_is_in_use(self):
+        cfg = copy.deepcopy(self.config)
+        cfg["language_row"]["min_free_mib"] = CONFIG["language_row"]["min_free_mib"]
+        work = self.copy_of("first", "x6")
+        for stage, made in (("row-clips", "clips"), ("row-train", "run-a")):
+            before = {f: f.stat().st_mtime_ns for f in (work / "row" / made).rglob("*")}
+            with mock.patch.object(recipe.card_memory(), "nvidia_smi_mib", lambda: 8999):
+                self.refused("REFUSING: 8999 MiB free on the card (nvidia-smi), [language_row].min_free_mib 9000", self.stage, stage,
+                             "x6", cfg)
+            self.assertEqual({f: f.stat().st_mtime_ns for f in (work / "row" / made).rglob("*")}, before)
 
     def test_6_a_run_that_starts_from_a_model_you_give(self):
         self.copy_of("first", "x3")
@@ -772,6 +852,10 @@ class Profile(Case):
         with mock.patch.object(recipe.tomllib, "loads", lambda t: copy.deepcopy(CONFIG)):
             r = recipe.Recipe(ROOT / "recipe.toml", True, "1_7b")
         self.refused("the row-* stages need --profile", recipe.STAGES["row-lines"], r)
+
+    def test_the_sound_codec_is_v0_0_5_s(self):
+        self.assertEqual(CONFIG["profile"]["v0_0_6"]["pins"]["codec_sha256"], CONFIG["profile"]["1_7b"]["release"][rp.CODEC_FILE])
+        self.refused("leaves out codec_sha256", recipe.check_pins, self.recipe(lambda p: p["pins"].pop("codec_sha256")))
 
     def test_the_kept_clips_in_the_profile(self):
         clips = CONFIG["profile"]["v0_0_6"]["pins"]["clips"]

@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -25,6 +26,10 @@ WEIGHT_FILES = ("adapter_model.safetensors", "extra_tensors.safetensors")       
 PACKAGE_FILES = (*WEIGHT_FILES, ROWS_FILE, CONFIG_FILE)
 LANGUAGE_IDS = "talker_config.codec_language_id"
 TALKERS = ("q8_0", "q4_0")
+TALKER_NAME = re.compile(r"qwen-talker-(?:.+-)?(q8_0|q4_0)\.gguf")
+CODEC_FILE = "qwen-tokenizer-12hz-q8_0.gguf"                # the sound codec, in every release's GGUF folder
+ALSO_V005 = (*WEIGHT_FILES, CODEC_FILE)                     # the same files in v0.0.5: they say nothing about the row
+HOLD_THE_ROW = (ROWS_FILE, *TALKERS)
 ROUNDING = 0.002        # adding the adapter again on another number of threads moves weights by their last bits: 0.00195 at most, measured
 
 
@@ -138,28 +143,41 @@ def only_row_faults(before: Path, after: Path, row: int, names: dict[str, int]) 
 
 
 def what_it_is(f: Path) -> str | None:
-    """Which of the names in a candidate's `sha256` table a file goes by."""
-    kinds = [k for k in TALKERS if f.name.endswith(f"{k}.gguf")]
-    return f.name if f.name in PACKAGE_FILES else kinds[0] if kinds else None
+    """Which hash a file is held against: its own name's, or q8_0 or q4_0 for a talker. A talker is known by its whole name,
+    because the sound codec's file ends in q8_0.gguf as well."""
+    if f.name in (*PACKAGE_FILES, CODEC_FILE):
+        return f.name
+    talker = TALKER_NAME.fullmatch(f.name)
+    return talker[1] if talker else None
 
 
 def last_check(files: list[Path], want: dict[str, str], row: int) -> list[tuple[str, str, str]]:
     """(name, "same" or what is wrong, sha256) for each file, and for the row inside the rows file. A hash that the profile
     does not have is an error, never a pass."""
-    if lacks := [k for k in (*PACKAGE_FILES, "row", *TALKERS) if not want.get(k)]:
+    if lacks := [k for k in (*PACKAGE_FILES, "row", *TALKERS, CODEC_FILE) if not want.get(k)]:
         raise SystemExit(f"the profile has no hash for {', '.join(lacks)}, so nothing can be called the same")
     out = []
     for f in files:
         name = what_it_is(f)
         if name is None:
-            raise SystemExit(f"{f} is not a file of the release: it takes {', '.join(PACKAGE_FILES)} and talkers whose name "
-                             f"ends in {' or '.join(k + '.gguf' for k in TALKERS)}")
+            raise SystemExit(f"{f} is not a file that this check has a hash for: it takes {', '.join(PACKAGE_FILES)}, {CODEC_FILE} "
+                             f"and talkers named {' or '.join(f'qwen-talker-...{k}.gguf' for k in TALKERS)}")
         got = sha256(f) if f.is_file() else None
         out.append((name, "missing" if got is None else "same" if got == want[name] else "NOT THE SAME", got or "-"))
         if name == ROWS_FILE and got:
             got = row_sha256(f, row)
             out.append(("row", "same" if got == want["row"] else "NOT THE SAME", got))
     return out
+
+
+def without_the_row(names: list[str]) -> str:
+    """What to say of right files when none of them holds the row, or "" when one does."""
+    if any(n in HOLD_THE_ROW for n in names):
+        return ""
+    old = [n for n in names if n in ALSO_V005]
+    why = [f"{', '.join(old)} {'is' if len(old) == 1 else 'are'} also v0.0.5's"] if old else []
+    why += [f"{CONFIG_FILE} only names the row"] if CONFIG_FILE in names else []
+    return f"right, but this does not show that the row is there: {', and '.join(why)}. Check {ROWS_FILE} or a talker too"
 
 
 def main() -> int:

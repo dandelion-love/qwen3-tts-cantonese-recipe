@@ -17,13 +17,15 @@
     python recipe.py status                      the store's layers
 
     python recipe.py run --profile 1_7b          ONE COMMAND: check, select, cleanup, sets, train-lang, train-spk, bake,
-                                                 convert, verify, in order; resumes after the last finished stage
+                                                 convert, verify, in order; resumes after the last finished stage, and
+                                                 always checks again
     python recipe.py verify --profile 1_7b       the build's SHA256SUMS against the profile's recorded release hashes
     python recipe.py run --profile v0_0_6        v0.0.6: a Mandarin row added to the released v0.0.5 (docs/rebuild-v0.0.6.md).
                                                  The same stages one by one: row-start, row-lines, row-clips, row-train,
                                                  row-package, row-convert, row-verify, each with --profile v0_0_6
     python recipe.py row-verify --profile v0_0_6 --files FILE...
-                                                 files you downloaded or made, against the hashes in the profile
+                                                 files you downloaded or made, against the hashes in the profile: the
+                                                 adapter's four, qwen-talker-...q8_0.gguf or q4_0, and the sound codec
     python recipe.py requant-check --profile 1_7b --q8 FILE
                                                  the Q4_0 talker rebuilt from a published q8_0 file alone, checked
 
@@ -746,6 +748,7 @@ PROFILE_ONLY = ("pins", "release", "stages", "published", "run", "candidates", "
 PIN_KEYS = ("base_model_revision", "datasets", "selection_sha256", "trainer_sha256", "runtime_pin")
 RECORD = "record"                               # a selection_sha256 value this build establishes rather than checks
 RUN_ORDER = ("check", "select", "cleanup", "sets", "train-lang", "train-spk", "bake", "convert", "verify")
+ALWAYS = ("check", "verify", "row-verify")      # the stages a repeated run never skips
 
 
 def merge(base: dict, over: dict) -> dict:
@@ -933,8 +936,20 @@ def run_order(r: Recipe) -> tuple[str, ...]:
     return tuple(r.prof.get("run", RUN_ORDER))
 
 
+def changed_since(r: Recipe, stage: str) -> list[str]:
+    """What this finished stage was made with and the present run is not: skipping it leaves that out."""
+    rec, notes = json.loads((r.work / "records" / f"{stage}.json").read_text(encoding="utf-8")), []
+    if rec.get("config_sha256") not in (None, sha256(r.config_path)):
+        notes.append(f"{r.config_path.name} has changed since")
+    if (was := rec.get("row_start_given")) is not None and was != r.paths.get("row_start", ""):
+        notes.append(f"it started from {was or 'the v0.0.5 put together here'}, and [paths].row_start is now "
+                     f"{r.paths.get('row_start') or 'empty'}")
+    return notes
+
+
 def run_all(r: Recipe) -> None:
-    """Every stage of the profile's run, skipping those this profile already finished; stops at the first that fails, naming
+    """Every stage of the profile's run, skipping those this profile already finished, but never the last check: a run whose
+    files were refused is refused again, and files can change after they passed. Stops at the first stage that fails, naming
     its log."""
     if not r.profile:
         raise SystemExit("run needs --profile NAME (the profiles: [profile.*] in the config)")
@@ -942,8 +957,10 @@ def run_all(r: Recipe) -> None:
     for note in check_pins(r):
         print(f"  NOTE {note}")
     for stage in run_order(r):
-        if stage != "check" and not r.dry and done(r, stage):
+        if stage not in ALWAYS and not r.dry and done(r, stage):
             print(f"=== {stage}: finished already ({r.work / 'records' / (stage + '.json')}); skipped")
+            for what in changed_since(r, stage):
+                print(f"  NOTE {what}. The stage was not made again: for the present settings, give a new RECIPE_WORK")
             continue
         print(f"=== {stage}", flush=True)
         try:
@@ -959,7 +976,8 @@ def run_all(r: Recipe) -> None:
 # ---------------------------------------------------------------------------------------------------- a language's own row
 # v0.0.6 is v0.0.5 plus one row of the codec table: Mandarin, for `cmn` and `mandarin`. These stages make it from the
 # published v0.0.5 adapter, the public base and Common Voice (docs/rebuild-v0.0.6.md). They write under <work>/row.
-ROW_PINS = ("base_model_revision", "runtime_pin", "base_name", "base_voice_sha256", "start_sha256", "sentences_sha256")
+ROW_PINS = ("base_model_revision", "runtime_pin", "base_name", "base_voice_sha256", "start_sha256", "sentences_sha256",
+            "codec_sha256")
 ROW_CLIP_PINS = ("made", "clips_sha256", "train_sha256", "dev_sha256", "kept")
 
 
@@ -1034,7 +1052,7 @@ def stage_row_start(r: Recipe) -> None:
                         "--expect-sha256", pins["base_voice_sha256"]])
     for d, what in ((row_start(r), "start"), (voice, "base-voice")):
         r.run("row-start", [r.py, SRC / "gguf_backend.py", "--convert", d, "--key", row_gguf(r, what).name])
-    rec = {"start": str(row_start(r)), "base_voice": str(voice)}
+    rec = {"start": str(row_start(r)), "row_start_given": r.paths.get("row_start", ""), "base_voice": str(voice)}
     if not r.dry:
         rec["start_sha256"] = sha256(row_start(r) / "model.safetensors")
         if rec["start_sha256"] != pins["start_sha256"]:
@@ -1149,25 +1167,26 @@ def stage_row_verify(r: Recipe, files: list[Path] | None = None) -> None:
     sys.path.insert(0, str(SRC))
     import row_package as rp
     row, some, released = t["plan"]["names"][t["plan"]["train"][0]], row_candidates(r), r.prof.get("released", "")
+    want = {n: {**c["sha256"], rp.CODEC_FILE: r.prof["pins"]["codec_sha256"]} for n, c in some.items()}
     if r.dry:
         print(f"would compare the package and the two talkers with [profile.{r.profile}.candidates]: {', '.join(some)}")
         return
     if files:                                           # all of them have to be of one candidate
-        tried = {n: rp.last_check(files, c["sha256"], row) for n, c in some.items()}
+        tried = {n: rp.last_check(files, want[n], row) for n in some}
         best = max(tried, key=lambda n: sum(x[1] == "same" for x in tried[n]))
-        results = {best: tried[best]}
+        results = {" and ".join(n for n in tried if tried[n] == tried[best]): tried[best]}     # some files are the same in both
     else:
         talkers = row_rec(r, "row-convert")["talkers"]
         results = {n: rp.last_check([r.work / "row" / f"package-{n}" / f for f in rp.PACKAGE_FILES]
-                                    + [Path(talkers[n][k]) for k in rp.TALKERS if n in talkers], c["sha256"], row)
-                   for n, c in some.items()}
+                                    + [Path(talkers[n][k]) for k in rp.TALKERS if n in talkers], want[n], row)
+                   for n in some}
         if absent := [n for n in some if n not in talkers]:
             raise SystemExit(f"candidate {', '.join(absent)} was not converted: run `recipe.py row-convert --profile {r.profile}`")
     bad = {}
     for n, rows in results.items():
         print(f"candidate {n}" + (" (the released one)" if n == released else " (nothing is released yet)" if not released else ""))
         for name, state, got in rows:
-            print(f"  {state:12s}  {name:28s} {got}")
+            print(f"  {state:12s}  {name:30s} {got}" + ("  also v0.0.5's" if state == "same" and name in rp.ALSO_V005 else ""))
         bad[n] = [name for name, state, _ in rows if state != "same"]
     first = None if files else row_first_difference(r)
     if not files:
@@ -1176,7 +1195,8 @@ def stage_row_verify(r: Recipe, files: list[Path] | None = None) -> None:
     if any(bad.values()):
         raise SystemExit("not the same: " + "; ".join(f"candidate {n}: {', '.join(v)}" for n, v in bad.items() if v)
                          + (f"\nthe first step that differs is {first}" if first else ""))
-    print("same" + ("" if released else ", as a candidate. v0.0.6 is not released yet"))
+    print(rp.without_the_row([x[0] for v in results.values() for x in v])
+          or "same" + ("" if released else ", as a candidate. v0.0.6 is not released yet"))
 
 
 # ---------------------------------------------------------------------------------------------------- check, status

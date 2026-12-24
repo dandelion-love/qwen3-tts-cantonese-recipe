@@ -378,6 +378,8 @@ base_voice_sha256 = "73bc093786e152b09c85cc8d5f909840bf151eef536a440209ea63aa35b
 # it in the last bit of some weights, so this is compared and reported, never refused.
 start_sha256 = "baf60bf16a381383e003d82698205413920a70c4677c8f7a9b07048b27485426"
 sentences_sha256 = "6807e45869e348106ae1a4e6b3692ba12be420e13c11310c5c4680831f17b98f"   # what row-lines writes
+# qwen-tokenizer-12hz-q8_0.gguf as v0.0.5 published it. The row does not touch the sound codec.
+codec_sha256 = "7771c653aea5d26cdbf461cf00279b78e6c97af5f313da3a8cb3d2b61b837824"
 
 [profile.v0_0_6.pins.clips]
 made = 1032                                # the first lines of the list, one clip each

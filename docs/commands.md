@@ -76,7 +76,8 @@ and `published` tables.
   recorded it. Each selection is checked right after `select`, unless its pin is `"record"`, which means this build
   establishes it.
 - **Resume.** A stage is finished when `records/<stage>.json` exists and was written by the same profile. A rerun
-  skips finished stages. The first stage that fails stops the run, which prints that stage's log.
+  skips finished stages, but never `check` and the last check (`verify`, `row-verify`). It prints a note for a skipped
+  stage that ran with another `recipe.toml`. The first stage that fails stops the run, which prints that stage's log.
 - **Convert.** It writes the q8_0 talker. With `[convert].q4_0 = true` it also writes a Q4_0 talker from the q8_0
   file, using the vendored `scripts/cp_requant.py`. Only the transformer blocks' linear weights become Q4_0; heads,
   embeddings and norms stay q8_0. It then writes `SHA256SUMS` beside them.
