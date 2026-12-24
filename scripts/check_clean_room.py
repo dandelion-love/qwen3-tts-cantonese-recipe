@@ -28,7 +28,7 @@ WHAT IT REFUSES, and why each rule exists rather than being an obvious idea:
                  OPAQUE_MIN_B64 below for the measurement, not a guess.
 
 ...and then it delegates. Corpus transcripts, clip filenames, `audio_codes` payloads,
-donor names and speaker identifiers are already classified by
+donor names, speaker identifiers and the lab's internal ids are already classified by
 `scripts/check_publishable.py`, whose fifteen regexes carry a written history of
 the false positives that shaped each one -- 40-hex model revisions, sha256 digests,
 pathlib-joined clip paths, the eight scripts that merely READ `client_id`. That is one
@@ -783,6 +783,9 @@ SELF_TEST: list[tuple[str, str, set[str]]] = [
     ("a donor's real name beside a voice record, the line CC-0 does not reach",
      '{"donor_name": "A Fictional Name"}',
      {"DONOR-NAME"}),
+    ("one of the lab's internal ids in a comment; this one is invented",
+     "# measured in " + "EXP" + "-000: 3 of 200 clips",
+     {"INTERNAL-ID"}),
 
     # --- must stay green, or the gate gets disabled ---------------------------
     ("the page BUILDER verbatim from audio_uri.py, which writes data URIs and "
@@ -1133,9 +1136,13 @@ def run_self_test() -> int:
 # `NUMERIC-PAYLOAD` added 2026-09-14: `check_publishable` gained it for a large numeric
 # array literal irrespective of the key that introduces it, closing the evasion where
 # the KEY is the free variable -- a renamed key, or Python's single-quoted repr.
+#
+# `INTERNAL-ID` added 2026-12-24, for the lab's own experiment, listening-test and task
+# labels. SELF_REFERENCE has no row for it and needs none: the two guards describe the
+# shapes in words and build their examples at run time.
 REFUSING_CODES = {"INLINE-AUDIO", "OPAQUE-BLOB", "BINARY-AUDIO", "UNREADABLE",
                   "AUDIO-CODES", "CORPUS-CLIPS", "CONTRIBUTOR-IDS", "DONOR-NAME",
-                  "NUMERIC-PAYLOAD"}
+                  "NUMERIC-PAYLOAD", "INTERNAL-ID"}
 
 
 def main() -> int:

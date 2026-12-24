@@ -284,6 +284,37 @@ HOMEDIR = re.compile(r"/home/([A-Za-z0-9_.-]+)/|/Users/([A-Za-z0-9_.-]+)/")
 # The names of the lab's private checkouts. Split, so that this file does not itself
 # spell one out.
 CHECKOUT = re.compile(r"qwen3-tts-(?:hk-cantonese-finetune|cantonese-lab)")
+# AN INTERNAL ID: the label of one of the lab's own experiments, listening tests, tasks
+# or work packages. The records behind them are private, so a public reader can look
+# none of them up. Write what was found instead, with its number and date, or link to
+# something public.
+#
+# Four shapes, described here and never written out, because this file is scanned too:
+#   * EXP in either case, then three or four digits, joined or with a dash, an
+#     underscore or a space between
+#   * BM, a dash, and capitals or digits: a listening test's page
+#   * TASK, BUG, EPIC, STORY or POLICY, a dash, words in capitals, a dash and a number
+#   * W and two digits, standing alone: a work package
+#
+# WHAT IT LETS THROUGH, stated rather than left to be discovered: an issue number (no
+# scanner can tell a private repository's from a public one's), a quotation, the name of
+# a file that is not here, a page's own name without its prefix, and anything outside a
+# file's contents -- a commit message, a branch, a file's name.
+INTERNAL_ID = re.compile(
+    r"(?<![A-Za-z0-9])(?:"
+    r"(?i:exp)[-_ ]?\d{3,4}(?!\d)"
+    r"|BM-[A-Z0-9]{2,}(?:-[A-Z0-9]+)*"
+    r"|(?:TASK|BUG|EPIC|STORY|POLICY)(?:-[A-Z][A-Z0-9]*)+-\d+"
+    r"|W\d{2}(?![A-Za-z0-9]))")
+# Exact strings of that shape that belong to somebody else and are public. Whole
+# strings, like ARM_NAMES, so an entry can only ever be wrong about itself. Empty:
+# nothing in this repository needs one.
+PUBLIC_IDS: frozenset[str] = frozenset()
+
+
+def internal_ids(raw: str, public: frozenset[str] = PUBLIC_IDS) -> list[str]:
+    """The distinct internal ids in `raw`, less those declared public."""
+    return sorted(set(INTERNAL_ID.findall(raw)) - public)
 
 
 def classify(raw: str) -> list[tuple[str, str, str]]:
@@ -322,6 +353,14 @@ def classify(raw: str) -> list[tuple[str, str, str]]:
                     f"{len(named)} donor record(s) carrying a real-world name. CC-0 "
                     f"waives copyright, not privacy or personality rights, and a "
                     f"pseudonym beside a name is no longer a pseudonym."))
+
+    ids = internal_ids(raw)
+    if ids:
+        out.append(("BLOCK", "INTERNAL-ID",
+                    f"{len(ids)} internal id(s): {ids[:5]}. Nobody outside can look "
+                    f"one up. Say what was found in plain words, or link to something "
+                    f"public. If it is somebody else's public name, add it to "
+                    f"PUBLIC_IDS."))
 
     if PSEUDONYM.search(raw):
         out.append(("REVIEW", "CONTRIBUTOR-PSEUDONYM",
@@ -375,6 +414,11 @@ _FLOATS_300 = "[" + ", ".join(f"{7.0 + i / 1000:.6f}" for i in range(300)) + "]"
 # Joined here for the same reason: written whole, they would trip the rule they test.
 _CHECKOUTS = ["-".join(("qwen3-tts", tail)) for tail in ("hk-cantonese-finetune",
                                                          "cantonese-lab")]
+
+# Invented ids, one of each shape INTERNAL_ID names, joined at run time for that reason
+# again. None is a real record's.
+_IDS = ["EXP" + "-000", "exp" + "000", "_exp" + "0000_arm", "BM" + "-000-MADE-UP",
+        "BM" + "-MADE-UP-1", "TASK" + "-MADE-UP-000", "BUG" + "-MADEUP-00", "W" + "00"]
 
 SELF_TEST = [
     ("a prepared manifest -- the thing that actually leaked",
@@ -484,6 +528,18 @@ SELF_TEST = [
     ("an arm name beside a real speaker id: carving the arm must not excuse the row",
      '{"arm": "spk343", "speaker": "spk_021"}',
      {"CONTRIBUTOR-IDS"}),
+
+    # --- INTERNAL-ID: every shape on its own, then what must stay green ----------
+    *[(f"an internal id in a comment, shape {i} of {len(_IDS)}",
+       f"# measured in {x}: 3 of 200 clips", {"INTERNAL-ID"})
+      for i, x in enumerate(_IDS, 1)],
+    ("the same finding in plain words, with its number and its date",
+     "# measured on 2026-10-19: 3 of 200 clips skipped text",
+     set()),
+    ("code and prose that come near the shapes and are none of them",
+     "np.exp(100) expect 1000 regexp 200 EXPERIMENTS exp-12 BM25 --bm LISTEN-ID "
+     "W3C W100 TASK-1 BUG-FREE sha256:aW44b0exp123 #44",
+     set()),
 ]
 
 
@@ -510,10 +566,16 @@ def main() -> int:
             if not ok:
                 print(f"        expected {sorted(want) or '(clean)'}")
                 print(f"        got      {sorted(got) or '(clean)'}")
-        # A control nobody has watched fail is not a control. Both new rules are
-        # asserted in both directions, so deleting either -- or widening it until it
+        # An entry in PUBLIC_IDS excuses itself and nothing beside it.
+        both = " ".join(_IDS[:2])
+        ok = internal_ids(both, frozenset(_IDS[:1])) == _IDS[1:2]
+        bad += not ok
+        print(f"  {'PASS' if ok else '*** FAIL ***'}  a declared public id is excused, "
+              f"and the internal one beside it is not")
+        # A control nobody has watched fail is not a control. These rules are
+        # asserted in both directions, so deleting one -- or widening it until it
         # refuses everything -- fails here rather than on a real file.
-        for code in ("NUMERIC-PAYLOAD", "CONTRIBUTOR-IDS"):
+        for code in ("NUMERIC-PAYLOAD", "CONTRIBUTOR-IDS", "INTERNAL-ID"):
             red = sum(1 for _, _, w in SELF_TEST if code in w)
             green = sum(1 for _, _, w in SELF_TEST if code not in w)
             ok = red and green
@@ -544,8 +606,11 @@ def main() -> int:
     fixable = [h for h in hits if h[0] == "FIX"]
     review = [h for h in hits if h[0] == "REVIEW"]
     print()
-    if blocking:
-        print(f"  BLOCKED. {len(blocking)} condition(s) that no rewrite fixes.")
+    hard = [h for h in blocking if h[1] != "INTERNAL-ID"]
+    if hard:
+        print(f"  BLOCKED. {len(hard)} condition(s) that no rewrite fixes.")
+    elif blocking:
+        print("  BLOCKED until each internal id is replaced by what was found.")
     elif fixable:
         print(f"  NOT YET. {len(fixable)} rewritable condition(s); no blocking one. "
               f"Rewrite, re-run this, then have a human sign off.")
