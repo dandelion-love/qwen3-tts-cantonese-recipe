@@ -341,7 +341,7 @@ datasets = { language = "Common Voice yue 22.0", zhhk = "Common Voice zh-HK 27.0
 # sha256 of each set's selected transcripts.tsv. "record": this build establishes it (no build since the register
 # filter was dropped has measured it); copy the value from records/select.json once a build is released.
 selection_sha256 = { language = "record", zhhk = "record", speaker = "record" }
-trainer_sha256 = "636cef965d3cd7d536f900a914920ad3622802212f0e8c32c8d18d8b8d52c906"   # trainer/sft_12hz_lora_mlflow.py
+trainer_sha256 = "c1488a8a20c0aa625626fd513facb1756cfe3c1a993e60635e53c4a79014e710"   # trainer/sft_12hz_lora_mlflow.py
 runtime_pin = "16bb5afcd06311031c72a8488f8d59660dc2fb46"   # qwen3-tts.cpp, scripts/build_gguf_runtime.sh
 # The seed is [train].seed; the run refuses a profile without one.
 

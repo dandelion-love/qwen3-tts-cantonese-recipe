@@ -81,17 +81,10 @@ class TrainerStructure(unittest.TestCase):
         cls.batch_loop, cls.adds = _loop_nodes(cls.tree)
 
     def test_one_accounting_call_inside_the_batch_loop(self):
-        # TWO CALL SITES SINCE THE LAB ADDED ITS PREFERENCE PATH, ONE PER MICRO-BATCH STILL: the SFT call and the
-        # preference call sit in the two arms of one `if`, so exactly one runs. This test asserted a single call and
-        # had been failing in the lab since that path landed; the recipe copy asserts the property it was protecting.
         self.assertIsNotNone(self.batch_loop, "batch loop not found")
         inside = [n for n in ast.walk(self.batch_loop) if n in self.adds]
-        self.assertEqual(len(self.adds), 2)
-        self.assertEqual(len(inside), 2, "every acct.add must be inside the batch loop")
-        arms = [n for n in ast.walk(self.batch_loop) if isinstance(n, ast.If)
-                and any(x in self.adds for b in n.body for x in ast.walk(b))
-                and any(x in self.adds for b in n.orelse for x in ast.walk(b))]
-        self.assertTrue(arms, "the two acct.add calls must be the two arms of one if, so one runs per micro-batch")
+        self.assertEqual(len(self.adds), 1)
+        self.assertEqual(len(inside), 1, "the one acct.add must be inside the batch loop")
 
     def test_accounting_precedes_the_max_steps_break(self):
         breaks = [n for n in ast.walk(self.batch_loop) if isinstance(n, ast.If)

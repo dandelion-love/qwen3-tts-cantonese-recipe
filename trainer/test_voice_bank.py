@@ -7,8 +7,8 @@ CPU only, no model, no card. Needs torch and safetensors; the CLI refusals at th
 also need the trainer's imports (mlflow, accelerate, peft, qwen_tts) and skip without
 them. CUDA is hidden from every subprocess.
 
-EVERY CHECK IS SHOWN BOTH WAYS, as in test_preference_training.py: the real code passes,
-and a broken variant -- the defect the check exists to catch -- is required to fail.
+EVERY CHECK IS SHOWN BOTH WAYS: the real code passes, and a broken variant -- the defect the check exists to
+catch -- is required to fail.
 
 Covered here:
 * the single-voice path is byte-identical to the inline code it replaced, which is held
@@ -59,8 +59,9 @@ ROWS = 3072     # codec_embedding rows, as the real talker has
 
 # ---------------------------------------------------------------------------------------
 # THE REFERENCE: the single-voice code as it stood in sft_12hz_lora_mlflow.py at ffee791,
-# copied verbatim apart from the globals becoming a dict and `args`/`pref` becoming
-# parameters. Equality with this is what "byte-identical" means.
+# copied verbatim apart from the globals becoming a dict, `args` becoming parameters, and
+# the branch of a training path the recipe does not ship being dropped. Equality with this
+# is what "byte-identical" means.
 # ---------------------------------------------------------------------------------------
 class LegacyMean:
     def __init__(self):
@@ -91,7 +92,7 @@ def legacy_config(config_dict, speaker_name):
     return config_dict
 
 
-def legacy_rows(state_dict, target_speaker_embedding, v_pref=None, pref=False):
+def legacy_rows(state_dict, target_speaker_embedding):
     keys_to_drop = [k for k in state_dict if k.startswith("speaker_encoder")]
     for k in keys_to_drop:
         del state_dict[k]
@@ -102,7 +103,7 @@ def legacy_rows(state_dict, target_speaker_embedding, v_pref=None, pref=False):
             break
     if codec_key:
         weight = state_dict[codec_key]
-        state_dict[codec_key][3000] = (v_pref if pref else target_speaker_embedding[0]).detach().to(weight.device).to(weight.dtype)
+        state_dict[codec_key][3000] = target_speaker_embedding[0].detach().to(weight.device).to(weight.dtype)
 
 
 # ---------------------------------------------------------------------------------------
@@ -184,14 +185,6 @@ class SingleVoiceIsByteIdentical(unittest.TestCase):
         old_cfg, old_st, _ = legacy_export("hk_cantonese_speaker", batches)
         self.assertEqual(new_cfg, old_cfg)
         self.assertEqual(new_st, old_st)
-
-    def test_preference_path_writes_v_back_identically(self):
-        v = torch.randn(D)
-        sd_new, sd_old = clone_state(base_state()), clone_state(base_state())
-        vb.bake_rows(sd_new, vb.single_plan("hk_cantonese_speaker").slots,
-                     {"hk_cantonese_speaker": v})
-        legacy_rows(sd_old, None, v_pref=v, pref=True)
-        self.assertEqual(save(sd_new), save(sd_old))
 
     def test_red_the_comparison_sees_a_one_clip_difference(self):
         batches = encoder_batches(SIZES)
@@ -610,7 +603,7 @@ class ResumeKeepsVoiceMeans(unittest.TestCase):
         src = TRAINER.read_text(encoding="utf-8")
         self.assertIn("voice_means=voice_means)", src)               # the step checkpoint passes them
         self.assertIn("vb.resume_voice_means(", src)                 # the resume restores them
-        self.assertIn("bakes=not pref and not args.keep_speaker_encoder", src)
+        self.assertIn("bakes=not args.keep_speaker_encoder", src)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
