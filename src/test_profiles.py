@@ -58,8 +58,10 @@ class Profiles(unittest.TestCase):
                 r = run("run", "--profile", name, "--dry-run")
                 self.assertEqual(r.returncode, 0, r.stderr[-2000:])
                 stages = re.findall(r"^=== (\S+)", r.stdout, re.M)
-                self.assertEqual(tuple(stages), recipe.RUN_ORDER)
-                self.assertIn("trainer/sft_12hz_lora_mlflow.py".replace("/", os.sep), r.stdout)
+                own = CONFIG["profile"][name].get("run")
+                self.assertEqual(tuple(stages), tuple(own or recipe.RUN_ORDER))
+                trainer = "train_language_rows.py" if own else "sft_12hz_lora_mlflow.py"
+                self.assertIn(f"trainer/{trainer}".replace("/", os.sep), r.stdout)
                 self.assertIn("cp_requant.py", r.stdout)
 
     def test_a_profile_overrides_only_what_it_names(self):

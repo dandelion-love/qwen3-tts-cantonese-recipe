@@ -37,6 +37,8 @@ lang_selected_dir = "${LANG_SELECTED_DIR}"
 speaker_selected_dir = "${SPEAKER_SELECTED_DIR}"
 replay_set = "${REPLAY_SET}"               # trainer rows in other languages (only when [train].replay_share is set)
 voice_source = "${VOICE_SOURCE}"           # a merged checkpoint carrying the chosen voice rows (bake)
+v005_adapter = "${V005_ADAPTER}"           # the published v0.0.5 adapter, downloaded (row-start)
+row_start = "${ROW_START}"                 # empty: row-start puts v0.0.5 together from its adapter; or a merged v0.0.5
 baseline_gguf = "${BASELINE_GGUF}"         # v0.0.1 as a GGUF directory (the baseline every test compares against)
 eval_lines = "${EVAL_LINES}"               # held-out short lines, JSONL {"digest", "text"} (render, card, gate)
 eval_prose = "${EVAL_PROSE}"               # long prose: <id>.txt (title, blank line, paragraphs) + about.json (pages)
@@ -276,6 +278,54 @@ floor_mode = "reseed"                      # reseed: the floor is draw-to-draw n
 scorer = ""                                # optional "module:function" adding measures; empty = none, nothing imported
 rules = { runaway_s_per_char = 0.6, silence_speech_s = 0.3, silence_rms = 0.003, skip_min_run = 4 }
 
+# ---------------------------------------------------------------------------------------------------- a language's own row
+[language_row]
+# The row-* stages: one row added to a finished model, and nothing else in it changed. This is v0.0.6's Mandarin row
+# (docs/rebuild-v0.0.6.md). `plan` is what trainer/languages.py reads: 2087 is a row the base left unused, and it starts as
+# a copy of the model's own `chinese`.
+plan = { names = { cmn = 2087, mandarin = 2087 }, copy = { cmn = "chinese" }, train = ["cmn"] }
+voice = "hk_voice_343"                     # who reads the clips, and whose row is in the training prompt
+key = "v0.0.6"                             # what the converted files are filed under
+min_free_mib = 9000                        # refuse to start on a card with less free memory; training peaked at 7.3 GB
+
+[language_row.lines]                       # src/row_lines.py: which sentences, from the lines [data.zhhk] selects
+order_word = "lang006-row-v1"              # any fixed word: it only settles the order and the split. Another word, another list
+shortest = 10                              # Chinese characters
+longest = 40
+same_run = 8                               # a line that shares this many characters in a row with a kept one goes
+held_out_one_in = 8
+
+[language_row.clips]                       # src/row_clips.py: how the clips are made, judged and split
+seed_word = "lang006"                      # any fixed word: a clip's seed comes from it and the sentence's id
+seconds_a_character = 0.22733              # the usual pace, measured on the base's own Chinese
+longest_line = 40
+limit_times = 3.0                          # a clip may run to this many times the longest line's usual length, then it is cut off
+longest_s = 14.8                           # memory in training follows the longest clip
+slowest = 2.0                              # times the usual pace
+fastest = 0.5
+qwen_limit = 0.05                          # the share of characters Qwen3-ASR may read otherwise
+sensevoice_limit = 0.0714286               # and SenseVoice: 1 in 14, one character of a middling line
+first = 40                                 # clips made and checked before any other
+least_kept = 0.5                           # the least share of those that must pass
+use = 640                                  # clips used, held-out ones included
+use_least = 400
+dev_least = 40
+wrong_sentence = 16                        # planted: clips held against the next one's sentence. All must go
+cut_clips = 16                             # planted: clips with their middle cut out
+cut_share = 0.2                            # how much of a clip that is
+cut_caught = 12                            # how many of the 16 must go
+cantonese_clips = 24                       # planted: the same sentences read by v0.0.5 in Cantonese
+cantonese_caught = 22                      # how many of the 24 SenseVoice must call Cantonese
+
+[language_row.train]                       # trainer/train_language_rows.py. The seed is each candidate's
+steps = 300
+batch_size = 8
+lr = 0.003
+warmup = 10
+checkpoint_every = 100
+opening_frames = 2                         # the clips are refused if the starting row finds their first two frames
+max_opening_loss = 3.0                     # this unlikely: cut clips scored 22.8, whole ones 0.47
+
 # ---------------------------------------------------------------------------------------------------- profiles
 # `python recipe.py run --profile NAME` runs every stage from data selection to the GGUF files and verifies them. A
 # [profile.NAME] lays its tables over the ones above, so it names only what differs; its pins, release, stages and
@@ -311,3 +361,63 @@ runtime_pin = "16bb5afcd06311031c72a8488f8d59660dc2fb46"   # qwen3-tts.cpp, scri
 # --q8 <the q8_0 file>` rebuilds the Q4_0 talker from the q8_0 file alone and compares it with q4_0.
 q8_0 = "4eb27e5a3434d15ca818814b8e4f0f1941716654afb8543866732b62f9227041"
 q4_0 = "90ab4088135cd5337aaffee4addcde5437b33bcdc3d542cda225d4908c4b762f"
+
+[profile.v0_0_6]
+# v0.0.5 with a Mandarin row: `python recipe.py run --profile v0_0_6` (docs/rebuild-v0.0.6.md).
+run = ["check", "row-start", "row-lines", "row-clips", "row-train", "row-package", "row-convert", "row-verify"]
+released = ""                              # "a" or "b": the candidate that was released. Empty: none is yet, and the
+                                           # stages make and check both
+
+[profile.v0_0_6.pins]
+base_model_revision = "fd4b254389122332181a7c3db7f27e918eec64e3"   # Qwen/Qwen3-TTS-12Hz-1.7B-Base
+runtime_pin = "16bb5afcd06311031c72a8488f8d59660dc2fb46"           # qwen3-tts.cpp, scripts/build_gguf_runtime.sh
+base_name = "Qwen/Qwen3-TTS-12Hz-1.7B-Base"                        # as the adapter's config names it
+# The base with v0.0.5's two voice rows: exact on any machine, so row-start refuses another.
+base_voice_sha256 = "73bc093786e152b09c85cc8d5f909840bf151eef536a440209ea63aa35b47f8e"
+# The merged v0.0.5 that the rows were trained in. It is not published. v0.0.5 put together from its adapter differs from
+# it in the last bit of some weights, so this is compared and reported, never refused.
+start_sha256 = "baf60bf16a381383e003d82698205413920a70c4677c8f7a9b07048b27485426"
+sentences_sha256 = "6807e45869e348106ae1a4e6b3692ba12be420e13c11310c5c4680831f17b98f"   # what row-lines writes
+
+[profile.v0_0_6.pins.clips]
+made = 1032                                # the first lines of the list, one clip each
+clips_sha256 = "d7ceaf194a0c61a8c5c34d840bb2302882a0d28f79625ee097ddc270732e7875"       # over the codes of all of them
+train_sha256 = "306d2b43719f9d1abdc9df283a7af617682b152335dc33ffbb59892f2c2e5c4c"       # 557 clips
+dev_sha256 = "03675a0d8e0b1754632c4dd05fd102715b8e831b86c58fd316e0fba58a30dc04"         # 83 clips
+# Which of the 1,032 passed, one bit a clip in the order of the list: 646, and the first 640 were used. The release was
+# judged with a second reader that this recipe does not have, so its choice is written down here (src/row_clips.py).
+kept = [
+    "abce6afd5fe3de7faf7f53f52670b6bc933f0639cf95733dadeaba69de7e36be",
+    "64a96fd9d24f3bae876fdd78bf2ed31fbf39ea7b9f61fa47fb47dcbd74fbf5f6",
+    "d7560662ae836fb2efd9ff16de61ef5d8e9cf6dd3c8a79ff9bdeb99357fa0d76",
+    "f9cfa2b61cbecebec78f53e6a57b7d24daa67ec39bf6a7f3eb96ed20ed77ce7f",
+    "d7",
+]
+
+# The two candidates: the same clips and settings, another seed, and the step that each one's checks chose. `sha256` is what
+# row-verify compares. The first two files are v0.0.5's own.
+[profile.v0_0_6.candidates.a]
+seed = 1
+step = 200
+
+[profile.v0_0_6.candidates.a.sha256]
+"adapter_model.safetensors" = "b47b2c84520cad124b0bc069897b22a987b54980868ed894460c485c0f8380ac"
+"extra_tensors.safetensors" = "3b0cd690ec565becf3e22cb0f3b2fd2b27f11b741af37b8e0dc48205769dc375"
+"language_rows.safetensors" = "636d5ecf1bb9bbe7e88b0b9ecde0062f4bfe2fb620812ce20eeb6d8694bc137f"
+"adapter_config.json" = "4bae9a897d40657203973d574a97b0d5a09cfcec2104b3d63f5544489216f0be"
+row = "7e32d578fc44bdca8ca3e399370fa086259d865b0aa5e98a3f1c52e767d2a8bb"               # the row's 2,048 numbers alone
+q8_0 = "4f79ab9abdc9a1b89a117c98c6331ca274420b1ed1c03a08117c1504777f8407"
+q4_0 = "132d0566167ce5b2a9ac8244e41d86417010f2b078645e8b9499a25abbd6b011"
+
+[profile.v0_0_6.candidates.b]
+seed = 2
+step = 300
+
+[profile.v0_0_6.candidates.b.sha256]
+"adapter_model.safetensors" = "b47b2c84520cad124b0bc069897b22a987b54980868ed894460c485c0f8380ac"
+"extra_tensors.safetensors" = "3b0cd690ec565becf3e22cb0f3b2fd2b27f11b741af37b8e0dc48205769dc375"
+"language_rows.safetensors" = "3ed593f19560e3038fdac79b42c5ffb228401223859d2907d00101047ad227ad"
+"adapter_config.json" = "4bae9a897d40657203973d574a97b0d5a09cfcec2104b3d63f5544489216f0be"
+row = "4d544f358ba7dd99a300390f2302e24ccbd89799b5f77fb66465ba8e6764a8d6"
+q8_0 = "c4150e6925dd4a8312e8f542a99679495fa73708845b9ff6bf62964604e6b751"
+q4_0 = "77b3abeb9523e58efc5347f1d8d36a5df151f209facb088e62598537bc555b26"
