@@ -2,8 +2,8 @@
 makes; a change of method is a new version, which makes a new layer beside the old one rather than rewriting it
 (store.py). Copied from the lab's analysis steps with only the steps below kept. The code of every kept step is
 unchanged; some docstrings were reworded on 2026-12-24. A layer's code hash (store.Step.code_sha) covers docstrings
-too, so a store made before that date makes six layers again if cleanup is re-run (tails, edges, trim, pad, sidon and
-dynamics), with the same code.
+too, and six steps have a new hash (tails, edges, trim, pad, sidon, dynamics). So on a store made before that date, a
+cleanup re-run makes all its layers again, Sidon and the codec included, with the same code.
 
 THE CLEANUP (the D1 recipe, locked 2026-10-22), in the order it runs:
 

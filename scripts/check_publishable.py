@@ -294,9 +294,12 @@ CHECKOUT = re.compile(r"qwen3-tts-(?:hk-cantonese-finetune|cantonese-lab)")
 #     underscore or a space between
 #   * BM, a dash, and capitals or digits: a listening test's page
 #   * TASK, BUG, EPIC, STORY or POLICY, a dash, words in capitals, a dash and a number
-#   * W and two digits, standing alone: a work package
+#   * W and two digits, standing alone and not after a dash (that is a week's date): a
+#     work package
 #
-# WHAT IT LETS THROUGH, stated rather than left to be discovered: an issue number (no
+# WHAT IT LETS THROUGH, stated rather than left to be discovered: the page and task
+# shapes in lower case or with underscores, the experiment shape joined by another mark
+# (a longer dash, a dot, a number sign) or spelled out as a word, an issue number (no
 # scanner can tell a private repository's from a public one's), a quotation, the name of
 # a file that is not here, a page's own name without its prefix, and anything outside a
 # file's contents -- a commit message, a branch, a file's name.
@@ -305,7 +308,7 @@ INTERNAL_ID = re.compile(
     r"(?i:exp)[-_ ]?\d{3,4}(?!\d)"
     r"|BM-[A-Z0-9]{2,}(?:-[A-Z0-9]+)*"
     r"|(?:TASK|BUG|EPIC|STORY|POLICY)(?:-[A-Z][A-Z0-9]*)+-\d+"
-    r"|W\d{2}(?![A-Za-z0-9]))")
+    r"|(?<!-)W\d{2}(?![A-Za-z0-9]))")
 # Exact strings of that shape that belong to somebody else and are public. Whole
 # strings, like ARM_NAMES, so an entry can only ever be wrong about itself. Empty:
 # nothing in this repository needs one.
@@ -359,8 +362,8 @@ def classify(raw: str) -> list[tuple[str, str, str]]:
         out.append(("BLOCK", "INTERNAL-ID",
                     f"{len(ids)} internal id(s): {ids[:5]}. Nobody outside can look "
                     f"one up. Say what was found in plain words, or link to something "
-                    f"public. If it is somebody else's public name, add it to "
-                    f"PUBLIC_IDS."))
+                    f"public. If it is somebody else's public name or, in "
+                    f"your own copy, a name of yours, add it to PUBLIC_IDS."))
 
     if PSEUDONYM.search(raw):
         out.append(("REVIEW", "CONTRIBUTOR-PSEUDONYM",
@@ -538,7 +541,7 @@ SELF_TEST = [
      set()),
     ("code and prose that come near the shapes and are none of them",
      "np.exp(100) expect 1000 regexp 200 EXPERIMENTS exp-12 BM25 --bm LISTEN-ID "
-     "W3C W100 TASK-1 BUG-FREE sha256:aW44b0exp123 #44",
+     "W3C W100 2026-W00 TASK-1 BUG-FREE sha256:aW44b0exp123 #44",
      set()),
 ]
 

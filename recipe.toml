@@ -193,8 +193,7 @@ copy_speech_tokenizer = false                        # true: a 682 MB copy in ev
 [bake]
 # The chosen vectors replace the trained row: the voice is chosen, not assumed. Rows are copied from
 # [paths].voice_source: today v0.0.1's single-clip 343 vector at 3000 and the 777 averaged vector at 3001.
-voices = { hk_voice_343 = 3000, hk_voice_777 = 3001 }   # 777 is still baked but no longer evaluated or shipped;
-                                                      # it leaves the bake after one more test that builds from here
+voices = { hk_voice_343 = 3000, hk_voice_777 = 3001 }   # 777 is still baked but no longer evaluated or shipped.
 # A row is copied from voice_source only when it is as wide as the target's (2048 on 1.7B, 1024 on 0.6B). For any other
 # target, each voice is derived instead: the language export's speaker encoder run over the clips named here and the
 # vectors averaged, the arithmetic of the speaker phase's row 3000. NAME = "clip" or ["clip", ...]; ${VAR} expands.

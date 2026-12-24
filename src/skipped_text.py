@@ -2,9 +2,10 @@
 """Skipped text: runs of the script that a render never says, found by aligning the script with what the ASR heard.
 
 Found 2026-10-19 by ear (many characters missing, on every voice of a long-prose page at chunk ceiling 70) and
-confirmed by ASR on the same renders: at ceiling 70 the model skipped whole clauses (16-20 characters) from the middle
-of 50-63-character chunks, 1.5-2.0% of all characters, against 0.1-0.3% at 26, 45 and 120. No test in the release gate
-saw it: a skipped clause makes a chunk SHORTER, so it is never a runaway, and it barely moves a median CER.
+confirmed by ASR on a separate set of renders, of v0.0.1 and v0.0.4 at four ceilings: at 70 the model skipped whole
+clauses (16-20 characters) from the middle of 50-63-character chunks, 1.5-2.0% of all characters, against 0.1-0.3% at
+26, 45 and 120. No test in the release gate saw it: a skipped clause makes a chunk SHORTER, so it is never a runaway,
+and it barely moves a median CER.
 
     lost_runs(script, heard, min_run)  the script's CJK runs of >= min_run characters the ASR did not hear (deleted, or
                                        replaced by fewer characters), each as (start index, length)
