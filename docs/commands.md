@@ -41,7 +41,7 @@ Or all of them in one command, which also verifies the result: `python recipe.py
 
 Add `--dry-run` to any stage to print what it would run. Every stage writes `$RECIPE_WORK/records/<stage>.json` (commands, data sha256, MLflow run id, this repository's commit) and logs to `$RECIPE_WORK/logs/`. Those records ship with any weights this recipe produces.
 
-To add a language to a finished model by training only that language's row, see [Giving a finished model one language back](other-languages.md#giving-a-finished-model-one-language-back). It is not a stage.
+The stages that add a Mandarin row to the released v0.0.5 all begin with `row-`. `python recipe.py run --profile v0_0_6` runs them in order: [Rebuild v0.0.6](rebuild-v0.0.6.md). To give another model another language, use the trainer by itself: [Giving a finished model one language back](other-languages.md#giving-a-finished-model-one-language-back).
 
 ## What an export holds
 
@@ -66,8 +66,9 @@ Those locations are where the code looks (the HF cache for the tokenizer and Qwe
 ## One command: `run --profile`
 
 `python recipe.py run --profile NAME` runs `check`, `select`, `cleanup`, `sets`, `train-lang`, `train-spk`, `bake`,
-`convert` and `verify` in that order. A profile is a `[profile.NAME]` table in `recipe.toml` that names only what
-differs from the tables above it, plus its own `pins`, `release`, `stages` and `published` tables.
+`convert` and `verify` in that order, or the stages in the profile's own `run` list. A profile is a `[profile.NAME]`
+table in `recipe.toml` that names only what differs from the tables above it, plus its own `pins`, `release`, `stages`
+and `published` tables.
 
 - **Pins.** Before anything runs, the profile must pin the base model's revision, the datasets, each set's selection
   sha256, the trainer's sha256, the runtime commit, and `[train].seed`. A missing pin is refused by name, and so is a
