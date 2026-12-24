@@ -23,7 +23,7 @@ each one costs so the yield is auditable rather than asserted:
   set but the speaker set.
 
 Writes the audio into a flat directory plus the two-column TSV that
-`scripts/common/ingest_recordings.py` consumes, so the existing ingestion path is unchanged.
+`src/ingest_recordings.py` consumes, so the existing ingestion path is unchanged.
 
     CV_ROOT=/path/to/common-voice-yue python src/select_common_voice.py --limit 200 --out-dir AUDIT_DIR
     CV_ROOT=/path/to/common-voice-yue python src/select_common_voice.py --splits validated --gender "" \\
@@ -105,8 +105,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--limit", type=int, default=0, help="0 = no cap")
     ap.add_argument("--seed", type=int, default=4242)
     # Select one contributor -- the speaker phase's whole job. The ids are Common
-    # Voice's own pseudonymous hashes, so they are ordinary data here: the audition
-    # key in benchmarks/audition/ has carried them since the first commit.
+    # Voice's own pseudonymous hashes. This repository holds none: keep yours in a file
+    # outside it and pass --client-id-file.
     ap.add_argument("--client-id", nargs="*", default=None,
                     help="keep only these contributor id(s)")
     ap.add_argument("--client-id-file", type=Path,

@@ -12,15 +12,13 @@ ask a listener to mark INDIVIDUAL CHARACTERS as mispronounced. The evidence live
 in high-frequency detail -- fricatives, checked-tone codas, the quiet trailing
 sentence-final particles this project has repeatedly found errors on -- and 64 kbps
 MP3 is entitled to alter exactly that. A listening test built on it measures the
-codec as much as the model. EXP-000's first session was collected that way before
-anyone noticed.
+codec as much as the model. One early listening session was collected that way
+before anyone noticed.
 
 WHY THIS FILE EXISTS AT ALL. Fourteen page builders each carried their own
 `mp3_data_uri` helper, each shelling to ffmpeg with its own bitrate. Fourteen
 copies of a decision is fourteen places to fix it and fourteen chances to miss one
--- which is how the rule would rot back to MP3. `common/` is where a thing more
-than one family uses belongs (scripts/README.md Rule 1), so it lives here and
-`check_audio_format.py` fails the build if a copy reappears.
+-- which is how the rule would rot back to MP3. So it lives here, once.
 
     from audio_uri import flac_data_uri
     src = flac_data_uri(Path("chunk_001.flac"))     # -> data:audio/flac;base64,...
@@ -38,8 +36,8 @@ def flac_data_uri(src: str | Path, verify: bool = True) -> str:
     Re-encodes only when the source is not already FLAC, so a FLAC render is
     embedded byte-for-byte rather than decoded and re-compressed.
 
-    `verify` round-trips the encoded bytes and checks the shape and rate survived,
-    the way `inline_page_audio.py` already did. It costs a decode and it is the
+    `verify` round-trips the encoded bytes and checks the shape and rate survived.
+    It costs a decode and it is the
     difference between shipping a page and shipping a page that plays.
     """
     import soundfile as sf

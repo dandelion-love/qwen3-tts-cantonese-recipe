@@ -1,4 +1,4 @@
-# The versions the lab's EXP-099 D1 run and its measures used (its WSL venv, 2026-10-22). Install torch and
+# The versions the lab's D1 build and its measures used (its WSL venv, 2026-10-22). Install torch and
 # torchaudio for your CUDA first (the lab: 2.4.1 + cu121), then the rest.
 torch==2.4.1
 torchaudio==2.4.1

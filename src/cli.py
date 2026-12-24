@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The store helpers the recipe calls, from the lab's analysis-store command line (scripts/analysis/canto/cli.py).
+"""The store helpers the recipe calls, from the lab's analysis-store command line.
 
     repaired_rows(of, step)      a derived collection's layer 0: each clip at the file a rewriting step made
     training_set(coll, out, ...) the trainer's --train_jsonl from a collection's ingest, audio and encode layers

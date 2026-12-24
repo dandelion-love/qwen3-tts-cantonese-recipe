@@ -30,7 +30,7 @@ one request per line on stdin.
     stdin   <out_path> TAB <seed> TAB <text>
     stdout  OK TAB <out_path> TAB <ms>      or   ERR TAB <message>
 
-Measured on EXP-000's passage: **50 s one-process-per-clip, 28 s resident.**
+Measured on a held-out ten-chunk passage: **50 s one-process-per-clip, 28 s resident.**
 
 ## Why it is a patch and not a fork you have to trust
 
@@ -50,7 +50,7 @@ starts. That is not a detail. With one seed per session, every clip would depend
 how many clips preceded it: the same text would render differently as the second
 request than as the first, and a single clip could never be re-rendered on its own to
 check it. With a per-request seed, resident output equals one-shot output clip for
-clip -- verified by re-rendering EXP-000's ten chunks and getting all ten
+clip -- verified by re-rendering that passage's ten chunks and getting all ten
 byte-identical (md5) to the committed one-shot run.
 
 `gguf_backend.DEFAULT_SEED` is the value the recipe renders with unless a caller passes

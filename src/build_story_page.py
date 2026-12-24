@@ -6,7 +6,7 @@ to do, how it was judged).
 Input is render_story.py's output (manifest.json, one FLAC per arm per text) and the text directory it read, plus
 an about.json there: {"_rubric": str, "_process": str, "<text id>": {"author", "intention", "grade"}}.
 
-    python build_story_page.py --renders DIR --texts DIR --stories 1,2,3 --bm BM-ID --out DIR \
+    python build_story_page.py --renders DIR --texts DIR --stories 1,2,3 --bm LISTEN-ID --page v1 --out DIR \
         --slot "A=V4-343:v0.0.4 hk_voice_343" --slot "B=V4-777:v0.0.4 hk_voice_777" --slot "C=V1:v0.0.1"
 
 Pages and keys are written under --out (the recipe's work directory), never into the repository: a page carries
@@ -73,8 +73,8 @@ def main() -> int:
     ap.add_argument("--renders", type=Path, required=True)
     ap.add_argument("--texts", type=Path, required=True)
     ap.add_argument("--stories", required=True, help="comma-separated text ids, in page order")
-    ap.add_argument("--bm", required=True, help="the registered listen")
-    ap.add_argument("--page", required=True, help="this page's tag, e.g. v1-s6: the page id is BM-PAGE, so every "
+    ap.add_argument("--bm", required=True, help="your own id for this listen, one per listen (letters, digits, - and _)")
+    ap.add_argument("--page", required=True, help="this page's tag, e.g. v1-s6: the page id is LISTEN-ID-v1-s6, so every "
                     "page keeps its own answers in the browser and its own code prefix")
     ap.add_argument("--title", default="Long prose, labelled")
     ap.add_argument("--out", type=Path, required=True)
@@ -85,7 +85,7 @@ def main() -> int:
     ap.add_argument("--preset-label", default="a native listener's answers and marks",
                     help="who the preset is, said in the intro")
     ap.add_argument("--by-paragraph", action="store_true", help="cut every read at its paragraph ends after "
-                    "generation and make one trial per paragraph (owner 2026-10-19: a whole read is too long to "
+                    "generation and make one trial per paragraph (a whole read is too long to "
                     "remember which voice was best)")
     ap.add_argument("--max-chars", type=int, default=0, help="with --by-paragraph, also split a paragraph at a "
                     "sentence end once a piece holds this many characters (0: whole paragraphs)")

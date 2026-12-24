@@ -14,8 +14,8 @@ Input is a directory of audio files and one transcript file, either:
     python src/ingest_recordings.py --audio-dir SELECTED/audio --transcripts SELECTED/transcripts.tsv \\
         --speaker-id cv_yue_v22 --out-dir DATA_DIR --min-duration 4.0
 
-In the recipe, `python recipe.py select` runs this after the selector, and the store's `encode` step adds the codes
-(not the lab's prepare_train_evaluate_data.py). --out-dir is required and refused inside this repository.
+In the recipe, `python recipe.py select` runs this after the selector, and the store's `encode` step adds the codes.
+--out-dir is required and refused inside this repository.
 """
 
 from __future__ import annotations
@@ -134,8 +134,8 @@ def main() -> int:
     # audio_codes reached a public fork on 2026-08-24, after 2,004 corpus .wav files
     # had already been committed, which ignoring does not untrack.
     #
-    # extract_yue_emo.py and sample_yue_emo_for_audit.py both refuse a repo path.
-    # This one did not, and it is the step that produces the training data.
+    # Two other scripts that write corpus data already refused a repository path. This one
+    # did not, and it is the step that produces the training data.
     repo = Path(__file__).resolve().parents[1]          # src/ -> the repository
     if str(args.out_dir.resolve()).startswith(str(repo)):
         print(f"refusing: --out-dir resolves inside the repository ({repo}).\n"

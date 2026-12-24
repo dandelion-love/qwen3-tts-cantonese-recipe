@@ -1,6 +1,6 @@
 # The recipe in detail
 
-The experiments that chose each value are named in the text and described where they are used; none is needed to run anything.
+What was measured to choose a value is said where the value is used; none of it is needed to run anything.
 
 ![The eight stages, in order](images/pipeline.svg)
 

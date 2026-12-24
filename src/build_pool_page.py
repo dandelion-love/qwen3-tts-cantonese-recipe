@@ -3,9 +3,9 @@
 fft.js and Meyda libraries, embedded byte for byte from external/js/), the copy button, and the contour and
 calibration that feed the panel.
 
-From the lab's build_pool_page.py, the particle-pool page that every later listening page was built on (owner,
-2026-10-11: "Listen test should follow the same format, hot keys, and visualization as the other skill, build on
-it"). Only what build_ab_page.py reads is kept; the pool page itself, its layout, controls and harvest are not.
+From the lab's particle-pool page, which every later listening page was built on so that all of them share one
+format, one set of hot keys and one visualization. Only what build_ab_page.py reads is kept; the pool page itself,
+its layout, controls and harvest are not.
 
 THE LIBRARIES ARE PART OF THE INSTRUMENT. vendored_bundle() refuses on any sha256 mismatch against
 external/js/PINNED.json: a changed byte in the panel's pitch tracker is a changed instrument. MIT only (pitchfinder,
@@ -57,7 +57,7 @@ border:1px solid #322a22;border-radius:6px;padding:1px 7px}
 .txt{font-size:30px;line-height:1.7;letter-spacing:.04em;margin:4px 0 10px;word-break:break-all;
 -webkit-user-select:none;user-select:none}
 .txt .pt{background:#3a2a12;box-shadow:inset 0 -3px 0 var(--acc);border-radius:4px;padding:0 3px}
-/* PARTBASE1's marks: three fault kinds in three colours, and praise underlined, not filled,
+/* The marks: three fault kinds in three colours, and praise underlined, not filled,
    so a good mark never reads at a glance as damage. */
 .txt span.c{cursor:pointer;border-radius:4px;padding:0 1px}
 .txt span.c:hover{outline:1px solid var(--acc)}
@@ -120,7 +120,7 @@ function emit(){
   const judged=Object.keys(V).map(Number).sort((a,b)=>a-b);
   const items=judged.map(i=>i+":"+V[i]);
   // A clip's marks travel with its verdict: a clip still being marked is not yet judged.
-  // An unsuffixed mark is a wrong sound, as on PARTBASE1.
+  // An unsuffixed mark is a wrong sound, as on the first marking page.
   const marks=[];
   judged.forEach(i=>{ const o=M[i]||{};
     Object.keys(o).map(Number).sort((a,b)=>a-b).forEach(c=>{
@@ -144,7 +144,7 @@ function play(){
   const go=()=>{ try{ au.currentTime=S[cur]; }catch(e){} const p=au.play(); if(p) p.catch(()=>{}); };
   if(au.readyState>=1) go(); else au.addEventListener('loadedmetadata', go, {once:true});
 }
-// PARTBASE1's cycle (skills/blind-ab-testing/build_ab_marking_page.py): a click cycles the
+// The marking cycle: a click cycles the
 // fault kinds, a shift-click the same kinds as notably good. Switching sign starts that
 // sign's cycle, so a shift-click on a red mark turns it green instead of clearing it.
 const ORDER=['','p','t','e'];
@@ -215,18 +215,16 @@ show(Math.max(0,nextUnjudged(N-1)),false);
 """
 
 VIZ_HOP_S = 0.02
-# PANEL V2 (owner, 2026-10-10: "add those in ... Make sure we are not too cluttered though so explinations and
-# glossery / legend should be pop over or other forms of out-band display"). Two additions: the written
-# particle's tone target, from pycantonese's Jyutping in context, drawn on a 1-5 tone scale normalised to this
-# page's speaker; and a spectrogram strip. The bar holds two buttons and nothing else; every explanation is in
-# a pop-over. PARTPOOL24 went out with v1 (pitch and energy only) and keeps it.
+# PANEL V2 (2026-10-10). Two additions: the written particle's tone target, from pycantonese's Jyutping in context,
+# drawn on a 1-5 tone scale normalised to this page's speaker; and a spectrogram strip. The bar holds two buttons and
+# nothing else, to keep the page uncluttered; every explanation is in a pop-over.
 VIZ_VERSION = 4
-# PANEL V4 (owner's screenshot, 2026-10-10): the particle band sits at the end of the MAIN speech, before any pause of
+# PANEL V4 (2026-10-10): the particle band sits at the end of the MAIN speech, before any pause of
 # 0.4 s or more, and a detached sound after the sentence is marked on the panel. Up to v3 the band followed the
 # render's recorded speech end, which lands on such a sound (55 of 57 clips that have one).
-# PANEL V3 (owner, 2026-10-10: "Do it. We don't have to be purist, as long as the process is repeatable, we can
-# blend both python at build time and embedded library (at load/run time)"). Two pinned MIT libraries are embedded
-# and compute LIVE layers from the embedded audio, beside the RECORDED build-time layers, which stay the
+# PANEL V3 (2026-10-10). Some layers are computed in Python when the page is built, others by an embedded library when
+# it is opened: a blend is fine as long as it is repeatable, so the libraries are pinned. Two pinned MIT libraries are
+# embedded and compute LIVE layers from the embedded audio, beside the RECORDED build-time layers, which stay the
 # measurement. Each verdict's S entry carries the live layers that were on (pos:letters), so what was visible at
 # a verdict is on record.
 LIVE_LAYERS = {"m": "second pitch tracker (pitchy, McLeod method)", "l": "loudness (Meyda)",
@@ -468,10 +466,10 @@ setViz(VIS); document.getElementById('vzl').classList.toggle('on',!!LAY); emit()
 """
 
 
-# SHARED WITH build_ab_page.py (W44, 2026-10-11; owner: "Listen test should follow the same format, hot keys, and
-# visualization as the other skill, build on it"). The A/B and audition pages draw the panel with these functions and
+# SHARED WITH build_ab_page.py (2026-10-11), so every page has the same format, hot keys and visualization. The A/B
+# and audition pages draw the panel with these functions and
 # copy their code with this one, cut from the strings above rather than copied, so a change here reaches both kinds of
-# page. Cutting a string changes no byte of any page this file writes; `pages.py seam` proves it after any edit here.
+# page. Cutting a string changes no byte of a page.
 def js_cut(src: str, start: str, end: str) -> str:
     """The text of `src` from `start` up to, not including, `end`. Each marker must occur exactly once, in order."""
     if src.count(start) != 1 or src.count(end) != 1 or src.index(start) > src.index(end):
@@ -538,8 +536,8 @@ def contour(flac: Path, text: str | None = None, speech: tuple[float, float] | N
         idx = particle_index(text)
         jy = particle_jyutping(text, idx)
         if jy and jy[-1] in TONE_TARGETS and speech:
-            import build_pairs
-            tail = build_pairs.detached_tail_of(y, sr)
+            import tail_detector
+            tail = tail_detector.detached_tail_of(y, sr)
             end_s = tail["main_end_s"] if tail else speech[0] + speech[1]
             if tail:
                 out["tail"] = [tail["tail_start_s"], tail["tail_end_s"]]
