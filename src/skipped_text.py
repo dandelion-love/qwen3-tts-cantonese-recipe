@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
 """Skipped text: runs of the script that a render never says, found by aligning the script with what the ASR heard.
 
-Found 2026-10-19 by the owner's ear ("Lots of missing characters", on every voice of BM-DEMO-091 at chunk ceiling 70)
-and confirmed by EXP-090's own ASR: at ceiling 70 the model skipped whole clauses (16-20 characters) from the middle of
-50-63-character chunks, 1.5-2.0% of all characters, against 0.1-0.3% at 26, 45 and 120. No test in the release gate
-saw it: a skipped clause makes a chunk SHORTER, so it is never a runaway, and it barely moves a median CER.
+Found 2026-10-19 by ear (many characters missing, on every voice of a long-prose page at chunk ceiling 70) and
+confirmed by ASR on a separate set of renders, of v0.0.1 and v0.0.4 at four ceilings: at 70 the model skipped whole
+clauses (16-20 characters) from the middle of 50-63-character chunks, 1.5-2.0% of all characters, against 0.1-0.3% at
+26, 45 and 120. No test in the release gate saw it: a skipped clause makes a chunk SHORTER, so it is never a runaway,
+and it barely moves a median CER.
 
     lost_runs(script, heard, min_run)  the script's CJK runs of >= min_run characters the ASR did not hear (deleted, or
                                        replaced by fewer characters), each as (start index, length)
     summarize(pairs)                   chunks or clips with a lost run, characters lost, and the share of all characters
 
 The unit is CJK characters by code point, as the listening pages count them. A run, not a character, because the ASR
-itself drops or merges single characters at a low rate on any render; MIN_RUN = 4 is above that floor (EXP-090 at 26:
+itself drops or merges single characters at a low rate on any render; MIN_RUN = 4 is above that floor (at ceiling 26:
 3 and 6 characters lost in 3,751, none in a run of 4).
 
     python src/skipped_text.py --self-test

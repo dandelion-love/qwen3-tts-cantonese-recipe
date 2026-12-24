@@ -1,9 +1,9 @@
 """Render through qwen3-tts-cpp (GGUF) instead of PyTorch, when it is worth it.
 
-WHAT THIS BUYS. Measured 2026-09-05 on EXP-000's held-out passage, 10 chunks, the
-speaker-phase arm, same texts both ways:
+WHAT THIS BUYS. Measured 2026-09-05 on one held-out passage, 10 chunks, a
+speaker-phase checkpoint, same texts both ways:
 
-    PyTorch (stage 6 of the lane)      219 s wall
+    PyTorch                            219 s wall
     GGUF q8_0, one process per chunk    50 s wall
     GGUF q8_0, ONE RESIDENT process     28 s wall
 
@@ -13,24 +13,24 @@ budget. Conversion costs 41 s per checkpoint, once, and is cached -- so it repay
 itself inside the first passage and is free on every render after.
 
 THE RESIDENT ROW CHANGES NOTHING BUT THE CLOCK, and that was checked rather than
-assumed: re-rendering EXP-000's passage through the resident path reproduced all ten
-committed chunks BYTE-IDENTICALLY (md5 per chunk, 10/10). It has to be that way or the
+assumed: re-rendering that passage through the resident path reproduced all ten
+stored chunks BYTE-IDENTICALLY (md5 per chunk, 10/10). It has to be that way or the
 optimisation is a silent re-render of every result that used it.
 
-Those are end-to-end wall-clock, which is the right number for "what does the lane
+Those are end-to-end wall-clock, which is the right number for "what does a render
 cost" and the wrong one for "how fast is the kernel" -- it charges GGUF a model load
-per utterance that a resident process would not pay. For the decomposition, the
-repository's own `scripts/experiments/throughput/bench_gguf_speed.py` uses the CLI's
-`--repeat` to separate load from generation, and on this same checkpoint reports:
+per utterance that a resident process would not pay. For the decomposition, a
+timing run with the CLI's `--repeat`, which separates load from generation, gave on this
+same checkpoint:
 
     median generate    0.100 s/char   against PyTorch's measured 0.330  -> 3.30x
     median RTF         3.76 x realtime
     median model load  2.6 s          paid once per process, not per utterance
 
-So the ~3x that EXP-006 recorded survives, and it survives the conversion cost at
+So the ~3x an earlier timing run recorded survives, and it survives the conversion cost at
 this passage size several times over.
 
-WHAT IT COSTS, MEASURED RATHER THAN ASSUMED. `asr_gate` over the same ten chunks:
+WHAT IT COSTS, MEASURED RATHER THAN ASSUMED. Speech recognition over the same ten chunks:
 
     median CER   PyTorch 0.211   GGUF 0.211      (6 of 10 clips transcribed IDENTICALLY)
     mean  CER    PyTorch 0.256   GGUF 0.279
@@ -39,8 +39,8 @@ WHAT IT COSTS, MEASURED RATHER THAN ASSUMED. `asr_gate` over the same ten chunks
 Symmetric, median zero. At n=10 that is sampling noise between two stochastic draws,
 not a quantisation effect. Note what it does NOT establish: it cannot separate "q8_0
 changed nothing" from "q8_0 changed something smaller than draw-to-draw variance",
-and `asr_gate` is an intactness instrument that its own docstring forbids pointing at
-a quality question. So: q8_0 is not BROKEN here. It is not certified equivalent, and
+and a recogniser's error rate says whether the speech is intact, not how good it
+sounds. So: q8_0 is not BROKEN here. It is not certified equivalent, and
 a listening result must not mix arms rendered through different backends.
 
 Speech PACING is preserved -- 0.241 s/char against PyTorch's 0.236, ratio 1.02x over
@@ -53,7 +53,7 @@ passage when a chunk keeps coming back defective. That machinery exists because 
 needed, and it has a cost that only shows up at volume -- re-chunking changes the
 chunk boundaries, so two arms of the same passage stop lining up:
 
-    EXP-000, same passage, same 10 chunks planned
+    the same passage, the same 10 chunks planned
       PyTorch  base 10 -> 9 chunks (escalated), trained 10 -> 10   paired 8 of 10
       GGUF     base 10 -> 10,      trained 10 -> 10                paired 10 of 10
 
@@ -82,8 +82,8 @@ FOUR THINGS THAT WILL WASTE AN AFTERNOON IF THEY ARE NOT WRITTEN DOWN.
    `talker_gguf_name()` below keeps to it, and keeps the arm identity in the name so
    a converted checkpoint is still identifiable on disk.
 
-2. THE CLI PADS, AND THE DEFAULT TRIM IS TOO LOOSE TO FIX IT. Measured on EXP-000
-   chunk 0, both arms, same text:
+2. THE CLI PADS, AND THE DEFAULT TRIM IS TOO LOOSE TO FIX IT. Measured on that
+   passage's chunk 0, both arms, same text:
 
        GGUF     6.80 s raw   lead 0.78 s   tail 2.10 s   (pad is ~-70 dBFS, silent)
        PyTorch  4.65 s raw   lead 0.12 s   tail 0.12 s
@@ -171,18 +171,17 @@ MAX_EDGE_S = 0.15
 # gives byte-identical repeats. Any fixed value does; this one is arbitrary and
 # recorded so a rendered set can be reproduced.
 DEFAULT_SEED = int(os.environ.get("QWEN_TTS_SEED", "20260905"))
-# OVERRIDABLE SINCE 2026-09-12, and EXP-050 could not run without it. Its primary
-# metric is ASR character error rate at THREE seeds per arm per passage, so that
-# within-arm variance is measured rather than assumed -- and with the seed pinned to a
-# module constant there was no way to render a second one. The default is unchanged,
+# OVERRIDABLE SINCE 2026-09-12. A comparison that reads ASR character error rate at
+# THREE seeds per arm per passage measures the within-arm variance rather than assuming
+# it -- and with the seed pinned to a module constant there was no way to render a
+# second one. The default is unchanged,
 # so every existing rendered set and every recorded `seeds: [20260905]` still
 # reproduces exactly; only an explicit QWEN_TTS_SEED moves it.
 #
 # WHAT A SECOND SEED DOES AND DOES NOT BUY. It varies the SAMPLER, not the training.
 # Three seeds estimate how much one checkpoint's output wanders between generations;
 # they say nothing about how much two training runs of the same recipe would differ.
-# See docs/okf/operations/a-seed-spread-is-not-a-threshold.md before using the spread
-# as a decision threshold.
+# So the spread is not a threshold for telling two training runs apart.
 # The substring the CLI's scorer requires. Changing this breaks discovery silently.
 TALKER_PREFIX = "qwen-talker"
 
@@ -381,9 +380,9 @@ def source_fingerprint(checkpoint: Path, content: bool = True) -> dict:
     WHAT THE PREVIOUS VERSION COULD NOT SEE, and why it was replaced. It was
     {n_files, bytes, mtime_ns} over a NON-recursive glob, which left three holes:
 
-      * SIZE IS NOT IDENTITY. Within EXP-021 alone, `exp021-b4-spk-1ep-voiced` and its
-        own `-lr0-` control both export `model.safetensors` at 3,833,402,520 bytes and
-        differ only in content. A corrupt download measured on 2026-09-07 had that same
+      * SIZE IS NOT IDENTITY. In one experiment a trained speaker-phase checkpoint and its
+        own control, trained at learning rate 0, both exported `model.safetensors` at
+        3,833,402,520 bytes and differed only in content. A corrupt download measured on 2026-09-07 had that same
         byte count too. Size cannot separate an arm from its control, let alone from a
         broken copy.
       * THE KEY IS A BASENAME, SO TWO ROOTS COLLIDE. The same checkpoint name existed
@@ -467,7 +466,7 @@ def ensure_converted(checkpoint: str | Path, key: str | None = None,
     if not (checkpoint / "config.json").exists():
         raise FileNotFoundError(f"no config.json under {checkpoint}")
     if not key:
-        # `.../exp000-spk1ep-arm-voiced/final_merged` should key on the arm, not on the
+        # `.../my-voice-spk/final_merged` should key on the arm, not on the
         # word "final_merged", which every checkpoint shares.
         key = (checkpoint.parent.name if checkpoint.name == "final_merged"
                else checkpoint.name)
@@ -603,14 +602,14 @@ def _self_test() -> int:
         print(f"  {'PASS' if cond else '*** FAIL ***'}  {name}"
               + (f"   {detail}" if detail and not cond else ""))
 
-    n = talker_gguf_name("exp000-spk1ep-arm-voiced")
+    n = talker_gguf_name("my-voice-1ep-voiced")
     check("converted talker carries the substring the CLI scores on",
           TALKER_PREFIX in n, n)
-    check("and keeps the checkpoint identity in the name", "exp000-spk1ep-arm-voiced" in n, n)
-    # POLICY-CKPT-NAMING-001: the suffix IS the warning. If sanitisation mangled
+    check("and keeps the checkpoint identity in the name", "my-voice-1ep-voiced" in n, n)
+    # THE SUFFIX IS THE WARNING in the names these checkpoints are given. If sanitisation mangled
     # `-FAILED` or `-voiced` the artefact would lose the thing that says do not ship it.
-    for label in ("release-cc0-v1-1donor-baked", "blend3-voicedbase-FAILED",
-                  "cp-cc0-voiced", "night-cc0v22-lang-1ep-keepenc"):
+    for label in ("my-voice-v1-1speaker-baked", "my-blend3-base-FAILED",
+                  "my-voice-voiced", "my-v22-lang-1ep-keepenc"):
         check(f"the checkpoint name survives verbatim in the gguf: {label}",
               label in talker_gguf_name(label), talker_gguf_name(label))
     check("a key with awkward characters is still a legal filename",
@@ -682,7 +681,7 @@ def _self_test() -> int:
                   f["rel"].startswith("speech_tokenizer/") for f in fa["files"]),
               str([f["rel"] for f in fa["files"]]))
 
-        # The real shape: EXP-021's arm and its own lr=0 control export
+        # The real shape: a trained checkpoint and its own lr=0 control export
         # model.safetensors at the SAME byte count, differing only in content. Same
         # directory, same size -- content is the only thing that can tell them apart.
         (a / "model.safetensors").write_bytes(bytes([2]) * 4096)
@@ -699,8 +698,8 @@ def _self_test() -> int:
         #
         # os.utime PINS mtime rather than racing the clock. The original bug only
         # appeared when two writes happened to land in one tick, which made it
-        # intermittent and machine-dependent -- it passed here and failed on a peer's
-        # box. Forcing the timestamp makes the control fire on every machine, every
+        # intermittent and machine-dependent -- it passed here and failed on another
+        # machine. Forcing the timestamp makes the control fire on every machine, every
         # run. A control whose outcome depends on wall-clock granularity is not a
         # control.
         _keep = a / "model.safetensors"
@@ -731,8 +730,8 @@ def _self_test() -> int:
         check("a linked speech_tokenizer reads as the folder itself", source_fingerprint(a) == linked)
         check("...and the check sees one that is missing", without != linked and without["n_files"] == 1)
 
-        # Two roots, one basename -- /mnt/d/... and /home/... both held
-        # `exp021-b4-spk-1ep-voiced`. `source` was recorded but never compared.
+        # Two roots, one basename -- /mnt/d/... and /home/... both held a
+        # checkpoint of one name. `source` was recorded but never compared.
         c = root / "otherRoot" / "armA" / "final_merged"
         (c / "speech_tokenizer").mkdir(parents=True)
         for rel in ("model.safetensors", "speech_tokenizer/model.safetensors"):
@@ -1008,7 +1007,7 @@ class GGUFModel:
                 out += [_SAMPLER_MAP[k], str(v)]
             elif k in ("do_sample", "subtalker_dosample"):
                 # NEVER map do_sample=False to `--temperature 0`. Greedy decoding on
-                # this CLI does not terminate, exactly as OKF E3 records for the torch
+                # this CLI does not terminate, exactly as on the torch
                 # stack: measured 2026-09-05, one 20-character line ran to the full
                 # 1200-token cap -- 96.0 s of near-silence, 23.8 s of compute -- and
                 # reproduced identically on all three attempts of the retry budget,
@@ -1026,9 +1025,9 @@ class GGUFModel:
                 # Repeatability comes from `--seed` instead, and on this backend that
                 # is strictly better than the torch path manages: the same seed gives
                 # BYTE-IDENTICAL output (verified, matching md5 over two runs) and
-                # still terminates normally (85 frames, 2.3 s). tts_api's docstring
-                # says determinism is unavailable without breaking termination -- true
-                # of the torch stack, and not a limitation this backend inherits.
+                # still terminates normally (85 frames, 2.3 s). On the torch
+                # stack determinism is unavailable without breaking termination; this
+                # backend does not inherit that limitation.
                 if v is False and k == "do_sample":
                     # Repeatability is what do_sample=False is asking for, and a
                     # pinned seed delivers it. If the caller already supplied one,

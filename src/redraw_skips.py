@@ -2,7 +2,7 @@
 """Re-draw the chunks of a long-prose read that skip text, until the ASR hears the whole script: for FINAL listening
 pages, never for measurement.
 
-The owner, 2026-10-19: first-draw reads, skips and all, are "right as references, not as the final listen tests". A
+First-draw reads, skips and all, are right as references, not as the final listening test (2026-10-19). A
 final listen judges reading quality, and a clause the model never said is not a reading to judge. So this takes a
 render_story.py output (which records every chunk's span), runs every chunk through Qwen3-ASR, and for each chunk with
 a lost run (skipped_text.py: 4+ script characters not heard) renders it again at render_story's own

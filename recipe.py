@@ -347,7 +347,7 @@ def stage_cleanup(r: Recipe) -> None:
     out = {}
 
     def derived(of: str, step: str, name: str, extra: dict | None = None):
-        """exp099._derived: the clips of `of` at the files `step` made, errored clips left out on purpose."""
+        """The clips of `of` at the files `step` made, errored clips left out on purpose."""
         bad = frozenset(c for c, x in st.Store(of).records(step, errors="keep").items() if "error" in x)
         rows, meta = cli.repaired_rows(of=of, step=step, exclude=bad)
         if extra:
@@ -387,8 +387,8 @@ def stage_cleanup(r: Recipe) -> None:
 # ---------------------------------------------------------------------------------------------------- 3. sets
 def stage_sets(r: Recipe) -> None:
     """One part per data set (cli.training_set, the Sidon exclusions on each), then each training set as its parts
-    concatenated in the order [sets.train] names them: the language set is the yue rows, then the zh-HK rows, as the
-    lab's exp100.stage_sets wrote it."""
+    concatenated in the order [sets.train] names them: the language set is the yue rows, then the zh-HK rows, as
+    v0.0.5's was."""
     out = {"parts": {}, "train": {}}
     parts = r.cfg["sets"]["parts"]
     for which in SETS:

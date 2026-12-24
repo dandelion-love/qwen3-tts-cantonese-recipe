@@ -1,8 +1,8 @@
-"""Clause chunking for long prose: the one function render_story.py uses from the lab's synthesize_long.py.
+"""Clause chunking for long prose: the one function render_story.py uses.
 
 A paragraph is cut at clause punctuation into chunks of at most `hi` characters (render_story's --hi, 45 since
 2026-10-19: longer chunks read better, but at 70 the model skips whole clauses from 50-63-character chunks; none at
-26 or 45 -- the lab's chunk-ceiling concept). Each chunk keeps its own closing punctuation, so the text the model
+26 or 45). Each chunk keeps its own closing punctuation, so the text the model
 reads retains the text and punctuation (apart from surrounding whitespace).
 """
 from __future__ import annotations

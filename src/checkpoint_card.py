@@ -1,20 +1,19 @@
 #!/usr/bin/env python3
-"""The checkpoint card: every checkpoint this lab produces is measured on the same dimensions against the baseline
-(v0.0.1), and the numbers travel with it (owner, 2026-10-21: "a checkpoint benchmark protocol. Each checkpoint we
-generate should have these as part of the card").
+"""The checkpoint card: every checkpoint is measured on the same dimensions against the baseline (v0.0.1), and the
+numbers travel with it.
 
-Inputs are what every candidate already has: its 400 held-out short lines as a store collection (render_ship_ab.py,
-EXP-059's ids and seeds) and, optionally, long-prose reads (render_story.py at chunk ceiling 45, first draws). Every
-dimension is reported as checkpoint, baseline, the paired difference with a bootstrap 95% interval, and a STATUS:
-`validated` (an instrument shown to move on a planted defect and to read no change on a no-op) or `exploratory` (not
+Inputs are what every candidate already has: its 400 held-out short lines as a store collection (render_short.py, the
+same ids and seeds as the baseline's) and, optionally, long-prose reads (render_story.py at chunk ceiling 45, first
+draws). Every dimension is reported as checkpoint, baseline, the paired difference with a bootstrap 95% interval, and
+a STATUS: `validated` (an instrument shown to move on a planted defect and to read no change on a no-op) or `exploratory` (not
 yet so shown: report it, never decide on it). The card never decides: the release gate's tests may veto, the owner's
-ear decides (the lab's release-gate and checkpoint-card concepts; README.md here states both).
+ear decides (docs/release-gate.md).
 
     dropped      long prose: characters both Qwen3-ASR and SenseVoice miss at the same position, no length floor
                  (validated 2026-10-21: one-syllable cuts 37%, two-syllable 79%, no-op 1%)
     ends         short lines: loud end (p90) and soft end (p10) of voiced 10 ms levels and pitch p95 / p5, each from the
-                 clip's median, inside the edges core (sidon-compresses-dynamics.md; checked here on the liveliness
-                 plants live-plant-donor343-c80/c100, the A7 control)
+                 clip's median, inside the edges core (Sidon compresses dynamics; checked on liveliness plants made
+                 from the donor's clips, the A7 control)
     particles    short lines whose last character is a sentence-final particle: final F0 from the clip median, by the
                  particle's dictionary tone (high 1/2/5, low 3/4/6) (exploratory)
     tones        tonefit's nearest template per syllable: match rate, per tone, and the Hong Kong mergers 2<->5, 3<->6,
@@ -362,9 +361,9 @@ def self_test() -> int:
     run and nothing in a faithful read.
 
     NOT HERE, and what the lab's --self-test ran instead: the instrument controls on stored collections (the A7
-    liveliness plants live-plant-donor343-c80/c100, the tone plants tone-plant-donor343-k0/k6, the planted script
-    switch on v0.0.1's renders, held-out donor clips against another voice). They need those collections, built by the
-    lab's live_plant.py and tone_plant.py, which depend on its experiment chain and are not part of the recipe. Until
+    liveliness plants and the tone plants, both made from the donor's clips, the planted script switch on v0.0.1's
+    renders, held-out donor clips against another voice). They need those collections, whose builders depend on the
+    lab's experiment code and are not part of the recipe. Until
     they are rebuilt here, the card's `validated` statuses are the lab's, quoted, not re-shown by this copy."""
     fails = 0
 

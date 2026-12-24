@@ -3,10 +3,10 @@
 from a source checkpoint, and the config's spk_id naming them.
 
 WHY A BAKE AND NOT THE TRAINED ROW. The speaker phase writes the voice it trained (the mean speaker-encoder vector of
-its clips) at row 3000. The recipe ships a CHOSEN single-clip vector instead (owner, 2026-10-17: "choose, never
-assume"), today v0.0.1's 343 vector at row 3000, and a second voice row costs nothing (the 777 vector at row 3001).
-Both come from a checkpoint that already carries them: in the lab, the v0.0.4 release's merged weights
-(exp083.stage_bake). This script is that stage with the source as an argument.
+its clips) at row 3000. The recipe ships a CHOSEN single-clip vector instead (the voice is chosen, never assumed to be
+the trained one), today v0.0.1's 343 vector at row 3000, and a second voice row costs nothing (the 777 vector at row
+3001). Both come from a checkpoint that already carries them (in the lab, the v0.0.4 release's merged weights), given
+as an argument.
 
 What it does, in the target directory, in place:
   * each named row of talker.model.codec_embedding.weight set to the source's same row, cast to the target's dtype;

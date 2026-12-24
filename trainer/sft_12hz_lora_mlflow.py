@@ -129,7 +129,7 @@ THE SAME DRAW, WHERE IT CAN BE (resume_position.py). Beside the weights it recor
         state["languages"] = languages
     if voice_means is not None:
         # The voices' running means, so a resumed phase bakes the mean over EVERY clip it trained on, not only
-        # the batches after the restart (PR #161 review). Inside the atomic rename, like the weights.
+        # the batches after the restart. Inside the atomic rename, like the weights.
         _vt, _vm = voice_means.state()
         _st.save_file(_vt, os.path.join(tmp, voice_means.MEANS_FILE))
         state["voice_means"] = _vm
@@ -144,9 +144,10 @@ THE SAME DRAW, WHERE IT CAN BE (resume_position.py). Beside the weights it recor
     # it. A resume checkpoint sitting only on the training machine protects against a
     # crashed PROCESS and not against a deleted VM -- and --max-run-duration deletes
     # via the control plane without running any exit handler, so nothing publishes.
-    # protect_artifact.sh already exists for exactly this and is never fatal by design:
-    # losing the NEXT checkpoint because the last could not be uploaded is this failure
-    # inverted. Off-cloud it is a no-op, so local runs pay nothing.
+    # So a cloud run may set REPO_ROOT and put an upload script of its own at the path below
+    # (this repository ships none). It is never fatal by design: losing the NEXT checkpoint
+    # because the last could not be uploaded is this failure inverted. Without the script
+    # this is a no-op, so local runs pay nothing.
     #
     # The PUSH happens before the previous checkpoint is deleted, so there is never a
     # moment with no complete copy anywhere.
@@ -318,7 +319,7 @@ class _MasterWeights:
         # Pair each live model parameter with an fp32 shadow. AdamW is given the
         # shadows, so its state -- and therefore its arithmetic -- is fp32
         # throughout; the model keeps its bf16 parameters for forward and backward.
-        # EXP-013: offload_master puts the fp32 shadows -- and therefore every AdamW
+        # offload_master puts the fp32 shadows -- and therefore every AdamW
         # moment, since torch allocates them with zeros_like(p) -- in system RAM.
         # `.clone().float()` alone lands them beside the model, which is where the
         # 6.49 + 12.98 GiB in the memory table comes from.
@@ -331,7 +332,7 @@ class _MasterWeights:
         # per trainable parameter, 6.49 GiB at talker scope, live only inside the
         # step and invisible to any static accounting.
         #
-        # EXP-023's full_talker arm OOMed on precisely that allocation, twice, and
+        # A full fine-tune of the talker OOMed on precisely that allocation, twice, and
         # the arithmetic closes to three figures: 32.79 GiB live at the step, torch
         # reporting 38.12 GiB allocated and requesting 1.16 GiB more --
         # 38.12 - 32.79 = 5.33, and 5.33 + 1.16 = 6.49, one fp32 copy of the
@@ -376,7 +377,7 @@ class _MasterWeights:
         step are empty, so it would look fine and quietly reset momentum on every
         device change thereafter.
         """
-        # EXP-013: with offload on, the masters are SUPPOSED to be on the host and
+        # With offload on, the masters are SUPPOSED to be on the host and
         # must not be dragged back. Following the parameter is the whole point of
         # this method in the resident case and exactly wrong in the offloaded one.
         if getattr(self, "_offload_master", False):
@@ -397,13 +398,13 @@ class _MasterWeights:
         # The write-back is the only lossy operation, and it is lossy in the way
         # mixed precision is meant to be: the *accumulated* update survives in the
         # master even when a single step rounds away in the bf16 copy.
-        # EXP-013 OFFLOAD PATH. The fp32 masters and every AdamW moment live in
+        # THE OFFLOAD PATH. The fp32 masters and every AdamW moment live in
         # system RAM; only the gradient crossing and the weight write-back touch the
         # bus. Forward and backward are untouched and stay entirely on the GPU.
         #
         # This is what the memory table's 6.49 + 12.98 GiB of masters and moments
-        # buys back. Whether the PCIe round trip is affordable is the whole question
-        # EXP-013 exists to answer, and it is deliberately NOT predicted here.
+        # buys back. Whether the PCIe round trip is affordable is a question for a timed
+        # run on your card, and it is deliberately NOT predicted here.
         if getattr(self, "_offload_master", False):
             for p, master in self._pairs:
                 master.grad = (None if p.grad is None
@@ -676,19 +677,18 @@ def train():
     parser.add_argument("--init_model_path", type=str, default="Qwen/Qwen3-TTS-12Hz-0.6B-Base")
     parser.add_argument("--output_model_path", type=str, default="output")
     parser.add_argument("--train_jsonl", type=str, default=None,
-                        help="The SFT manifest. Required unless --preference_jsonl is given.")
+                        help="The SFT manifest. Required.")
     parser.add_argument("--batch_size", type=int, default=1)
     parser.add_argument("--lr", type=float, default=2e-4,
                         help="Learning rate (LoRA typically needs 1e-4–3e-4; full FT uses ~2e-6)")
     parser.add_argument("--num_epochs", type=int, default=10)
     parser.add_argument("--speaker_name", type=str, default="hk_cantonese_speaker")
-    # SEVERAL VOICES IN ONE SPEAKER PHASE (2026-10-17, the owner: "train two voices into
-    # each"). Off by default, and off means the single voice at row 3000 named by
+    # SEVERAL VOICES IN ONE SPEAKER PHASE (2026-10-17). Off by default, and off means the single voice at row 3000 named by
     # --speaker_name, byte-identical to before. On, each row's `speaker_id` is its voice:
     # one running mean per voice, by the same arithmetic as the single voice, baked at
     # rows 3000, 3001, ... in sorted speaker_id order, every voice in spk_id. This
-    # replaces sft_12hz_lora_mlflow_multi_speaker.py, a fork that drifted twice and never
-    # had this file's loss fixes. See docs/multi-speaker-lora-export.md.
+    # replaces a separate multi-speaker fork of this trainer, which drifted twice and never
+    # had this file's loss fixes (voice_bank.py).
     parser.add_argument("--speakers_from_jsonl", action="store_true",
                         help="Bake one voice per distinct speaker_id in --train_jsonl, at "
                              "codec rows 3000, 3001, ... in sorted speaker_id order. "
@@ -725,10 +725,10 @@ def train():
                         help="How many leading optimiser steps the STEPTIME median "
                              "discards. The first steps include allocator growth and "
                              "kernel autotuning and are not representative. A "
-                             "pre-registered timing metric must state a number and "
-                             "this must match it -- EXP-014 registered 20 while the "
-                             "instrument used 5, and the raw times were not logged, "
-                             "so the registered median was not recomputable.")
+                             "timing metric fixed in advance must state a number and "
+                             "this must match it: one plan here said 20 while the "
+                             "trainer used 5, and the raw times were not logged, "
+                             "so the planned median could not be recomputed.")
     parser.add_argument("--warmup_ratio", type=float, default=0.1,
                         help="Fraction of total steps to use for linear LR warmup (default: 0.1 = 10%%)")
     parser.add_argument("--attn_implementation", type=str, default="sdpa",
@@ -755,7 +755,7 @@ def train():
     # trains real weights. Absent, nothing below fires and the LoRA path is
     # bit-for-bit what it was.
     parser.add_argument("--offload_master", action="store_true",
-                        help="EXP-013: hold fp32 master weights and AdamW moments "
+                        help="Hold fp32 master weights and AdamW moments "
                              "in system RAM. Forward and backward stay on the GPU; "
                              "only the gradient crossing and weight write-back use "
                              "the bus. Buys back the masters+moments share of VRAM "
@@ -867,36 +867,10 @@ def train():
                         help="Stop after this many optimizer steps (0 = full epochs). "
                              "The LR schedule is sized to the truncated length, so a "
                              "short probe still warms up and anneals properly.")
-    # TASK-PARTICLE-DPO-001, the preference path. Absent --preference_jsonl none of it
-    # fires and the SFT path is what it was. What each value means is in
-    # docs/okf/planning/task-particle-dpo-001.md, "The frozen objective".
-    parser.add_argument("--preference_jsonl", type=str, default=None,
-                        help="Train on preference pairs instead of --train_jsonl: one row "
-                             "per clip with pair_id, role, text and audio_codes, plus the "
-                             "reference scores precompute_ref_logp.py adds. See "
-                             "preference_data.py.")
-    parser.add_argument("--dpo_beta", type=float, default=None,
-                        help="beta in the margin. Fixed at registration, so no default.")
-    parser.add_argument("--sft_anchor_weight", type=float, default=None,
-                        help="lambda on the chosen-clip anchor, which keeps the chosen "
-                             "clips' likelihood, and with it termination, from being "
-                             "driven down. Fixed at registration, so no default.")
-    parser.add_argument("--residual_weight", type=float, default=0.0,
-                        help="w_res. 0 is arm A: codebook 0 and EOS only. Above 0 is arm "
-                             "B, which also scores codebooks 1-15 at this weight.")
-    parser.add_argument("--preference_weight", type=float, default=1.0,
-                        help="Weight on the preference term. 0 leaves only the anchor: "
-                             "the matched chosen-only SFT comparator (readiness gate 6).")
-    parser.add_argument("--pair_frame_tolerance", type=int, default=2,
-                        help="Keep a pair only if its two clips differ by at most this "
-                             "many frames. The task's 2 (160 ms): tighten it at "
-                             "registration, never loosen it after results.")
-    parser.add_argument("--pair_shuffle_seed", type=int, default=0,
-                        help="Seed of the pair order. Pairs are shuffled whole, never split.")
     parser.add_argument("--mlflow_tracking_uri", type=str, default="http://localhost:5000")
-    # Owner, 2026-10-23: "If we ship, it means we don't have a reproducible recipe." Two trainings of one recipe on
-    # near-identical data lost 132 and 158 last characters (EXP-102/104: evaluation noise is about 4.5), and the
-    # shuffle was unseeded. --seed fixes the Python, NumPy and torch generators before the model loads (so the LoRA
+    # WHY A SEED (2026-10-23): a released model must have a recipe that can be repeated. Two trainings of one recipe on
+    # near-identical data lost 132 and 158 last characters (evaluation noise is about 4.5), and the shuffle was
+    # unseeded. --seed fixes the Python, NumPy and torch generators before the model loads (so the LoRA
     # init is fixed) and gives the DataLoader its own seeded generator (so the order is fixed). Absent, nothing
     # changes: the old unseeded behaviour is kept byte for byte.
     parser.add_argument("--seed", type=int, default=None,
@@ -927,15 +901,11 @@ def train():
         torch.backends.cuda.enable_flash_sdp(False)
         torch.backends.cuda.enable_mem_efficient_sdp(False)
         torch.backends.cuda.enable_math_sdp(True)
-    # THE RECIPE TRAINS LoRA SFT AND FULL FINE-TUNING. The hybrid and preference (DPO) paths stay in the source,
-    # unreachable: the preference helper modules (preference_*.py) are not shipped, so those flags are refused here,
-    # before anything loads, rather than failing on an import halfway into a run. --full_ft and --offload_master
-    # import nothing the recipe lacks; they were refused until 8-bit AdamW and the frozen text embedding made a
-    # full fine-tune of the 0.6B base a 12 GB configuration.
-    for _flag, _on in (("--hybrid_code_predictor", args.hybrid_code_predictor),
-                       ("--preference_jsonl", bool(args.preference_jsonl))):
-        if _on:
-            parser.error(f"{_flag} is not part of the recipe (LoRA SFT and --full_ft only)")
+    # THE RECIPE TRAINS LoRA SFT AND FULL FINE-TUNING. The hybrid path stays in the source, unreachable: its flag is
+    # refused here, before anything loads. --full_ft and --offload_master were refused too, until 8-bit AdamW and the
+    # frozen text embedding made a full fine-tune of the 0.6B base a 12 GB configuration.
+    if args.hybrid_code_predictor:
+        parser.error("--hybrid_code_predictor is not part of the recipe (LoRA SFT and --full_ft only)")
     if not args.full_ft:
         if args.full_ft_optimizer != "adamw":
             parser.error("--full_ft_optimizer applies to --full_ft only; the LoRA path keeps its AdamW")
@@ -955,30 +925,12 @@ def train():
         parser.error("--hybrid_code_predictor and --full_ft are mutually exclusive: "
                      "hybrid IS the LoRA path with the code predictor additionally "
                      "unfrozen, so --full_ft would bypass the LoRA setup entirely.")
-    pref = bool(args.preference_jsonl)
-    if not pref and not args.train_jsonl:
-        parser.error("--train_jsonl is required (or --preference_jsonl, for the "
-                     "preference path)")
-    if pref:
-        if args.train_jsonl:
-            parser.error("--preference_jsonl replaces --train_jsonl; pass one of them")
-        if args.dpo_beta is None or args.sft_anchor_weight is None:
-            parser.error("the preference path needs --dpo_beta and --sft_anchor_weight. "
-                         "Both are fixed at registration, so neither has a default.")
-        if args.full_ft:
-            parser.error("--preference_jsonl is built and tested for LoRA, with or "
-                         "without --hybrid_code_predictor, not for --full_ft")
-        if args.keep_speaker_encoder:
-            parser.error("--preference_jsonl exports a baked voice: every export writes "
-                         "the starting v back at row 3000, which --keep_speaker_encoder "
-                         "would skip")
+    if not args.train_jsonl:
+        parser.error("--train_jsonl is required")
     if args.speaker_map and not args.speakers_from_jsonl:
         parser.error("--speaker_map names the voices of --speakers_from_jsonl; without it "
                      "this phase bakes the one voice --speaker_name")
     if args.speakers_from_jsonl:
-        if pref:
-            parser.error("--speakers_from_jsonl is an SFT speaker phase; the preference path "
-                         "scores every row under the one voice already at row 3000")
         if args.keep_speaker_encoder:
             parser.error("--keep_speaker_encoder exports a reusable base with NO baked "
                          "voice, so there is nothing for --speakers_from_jsonl to bake")
@@ -1013,8 +965,7 @@ def train():
     language_state = lg.fingerprint(langs, args.train_jsonl, args.replay_jsonl, args.replay_share)
 
     # THE VOICE PLAN, before the model loads, so a refused map costs a second rather than
-    # a minute. One voice unless --speakers_from_jsonl; the preference path's one voice is
-    # v_pref, written back at the same row 3000.
+    # a minute. One voice unless --speakers_from_jsonl.
     if args.speakers_from_jsonl:
         try:
             voice_plan = vb.plan_from_jsonl(args.train_jsonl, args.speaker_map)
@@ -1030,7 +981,7 @@ def train():
         """Which of the two failures this is, named at the moment it happens.
 
         "no CUDA device" has two causes with two different fixes: the device is gone,
-        or the container cannot reach a device that is still there. On EXP-021 the
+        or the container cannot reach a device that is still there. On one cloud run the
         HOST reported a healthy L4 while the container saw nothing -- twice. Without
         this line the refusal sends the next reader to check a driver that was never
         the problem, which is where the last six hours went.
@@ -1056,14 +1007,14 @@ def train():
     # device, and with no CUDA it selects CPU and trains happily -- no error, no
     # warning, a plausible loss curve and a valid checkpoint at the end.
     #
-    # EXP-021 hit this on a cloud lane. The language phase ran on the GPU at 0.44
+    # One cloud run hit this. The language phase ran on the GPU at 0.44
     # s/step. The speaker phase that followed ran at 44.2 s/step -- exactly one hundred
     # times slower -- while the host reported 0% utilisation, 0 MiB used and no compute
     # processes: the container had lost the GPU between phases. Nothing failed. Had the
     # phase been short enough to finish, it would have produced a checkpoint, reported
     # success, and cost a hundred times the GPU-hours it should have.
     #
-    # check_bootstrap.py cannot catch this: it runs ONCE before the lane, and each
+    # A check before the run cannot catch this: it runs ONCE, and each
     # phase is a separate process that can lose the device after the gate has passed.
     # The only place that sees every phase is here.
     #
@@ -1090,7 +1041,7 @@ def train():
     )
 
     # A run whose name says "lora-r8" but which trained 1.9B real weights would
-    # poison the ledger, and the ledger is how this project decides anything. Likewise a
+    # poison the MLflow record, and that record is how runs are compared. Likewise a
     # multi-voice run is not named after a --speaker_name it does not bake.
     _voice_tag = (f"voices{len(voice_plan.slots)}" if voice_plan.multi
                   else args.speaker_name)
@@ -1102,9 +1053,6 @@ def train():
     else:
         run_name = (f"lora-r{args.lora_rank}-{_voice_tag}"
                     f"-bs{args.batch_size}-warmup{args.warmup_ratio}")
-    if pref:
-        run_name = (f"pref-b{args.dpo_beta:g}-lam{args.sft_anchor_weight:g}"
-                    f"-wres{args.residual_weight:g}-{run_name}")
 
     with mlflow.start_run(run_name=run_name):
         if accelerator.is_main_process:
@@ -1144,17 +1092,6 @@ def train():
                 + (" (the plan's copies are already in this checkpoint)" if langs.applied_before else "")
                 + f" | trained rows {langs.trained}")
             mlflow.set_tag("languages", json.dumps({"ids": langs.ids, "plan": langs.plan}, separators=(",", ":")))
-
-        # R1: the preference path's voice is the starting weights' row 3000, read once
-        # here, before anything can touch it. Every row is scored under it, nothing
-        # accumulates a new mean, and both export branches write it back unchanged
-        # (readiness gate 7). Imported here so the SFT path's imports are what they were.
-        v_pref = None
-        if pref:
-            import preference_data as pdata
-            import preference_forward as pf
-            import preference_scoring as pscore
-            v_pref = pf.voice_vector(qwen3tts.model)
 
         # === LoRA setup ===
         # target_modules matches by NAME SUFFIX, so it attaches an adapter to every
@@ -1329,114 +1266,48 @@ def train():
             accelerator.print("Gradient checkpointing enabled on the talker (non-reentrant)")
 
         # Dataset
-        if pref:
-            # One pair per batch, never split; pairs outside the frame tolerance are
-            # excluded and counted; and every reference score must have been computed
-            # under this run's identity (weights, voice, codes, text, w_res), or the run
-            # refuses rather than comparing against a stale reference.
-            train_data = pdata.load_rows(args.preference_jsonl)
-            dataset = pdata.PairDataset(train_data, qwen3tts.processor, config)
-            filt = pdata.frame_filter(train_data, pdata.pair_indices(train_data, need_ref=True),
-                                      args.pair_frame_tolerance)
-            kept = [p["pair"] for p in filt.kept]
-            if not kept:
-                raise SystemExit(f"no pair is within {args.pair_frame_tolerance} frames; "
-                                 f"|F+ - F-| histogram {dict(sorted(filt.histogram.items()))}")
-            _weights = pf.checkpoint_digest(args.init_model_path)
-            _voice = pf.voice_digest(v_pref)
-            stale = pdata.stale_refs(train_data, [i for p in kept for i in p], dataset.text_ids,
-                                     weights=_weights, voice=_voice, w_res=args.residual_weight)
-            if stale:
-                raise SystemExit(
-                    f"{len(stale)} of {2 * len(kept)} rows carry a reference score computed "
-                    f"under a different identity (weights, voice, codes, text or w_res). "
-                    f"Re-run precompute_ref_logp.py on --init_model_path with "
-                    f"--residual-weight {args.residual_weight:g}. First: row {stale[0]}")
-            pair_sampler = pdata.PairBatchSampler(kept, seed=args.pair_shuffle_seed)
-            _data_gen = None            # the pair sampler orders each epoch by its own set_epoch
-            train_dataloader = DataLoader(dataset, batch_sampler=pair_sampler,
-                                          collate_fn=dataset.collate_fn)
+        train_data = [json.loads(line) for line in open(args.train_jsonl).readlines()]
+        if langs is not None:
+            train_data = langs.tag_primary(train_data, args.seed)
+            accelerator.print(f"LANGUAGES | main rows {langs.counts(train_data)}"
+                              + (f" | replay file {langs.counts(replay_data)}" if replay_data else ""))
+        elif any("language" in r for r in train_data):
+            accelerator.print("NOTE: rows carry a `language` field, which is ignored without --language_plan")
+        dataset = TTSDataset(train_data + (replay_data or []), qwen3tts.processor, config, languages=langs)
+        if voice_plan.multi:
+            # Each batch also carries its rows' voices. Same length, so the same
+            # shuffle; the base collate output is unchanged but for that one key.
+            # A replay row belongs to no voice: its index is never read (languages.add_own_rows).
+            dataset = vb.VoiceTaggedDataset(dataset, voice_plan.voice_indices(train_data)
+                                            + [0] * len(replay_data or []))
             if accelerator.is_main_process:
-                accelerator.print(
-                    f"PREFERENCE | {len(kept)} pairs kept, {len(filt.excluded)} excluded at "
-                    f"{filt.tolerance} frames, |F+ - F-| {dict(sorted(filt.histogram.items()))}"
-                    f" | v = codec_embedding[3000] of --init_model_path, sha256 {_voice[:12]}"
-                    f" | beta {args.dpo_beta:g} lambda {args.sft_anchor_weight:g} "
-                    f"w_res {args.residual_weight:g} pref_weight {args.preference_weight:g}"
-                    f" | --batch_size and --sub_talker_weight are not used on this path")
-                # THE PAIR-FILTER RECORD GOES BESIDE THE EXPORTS (2026-10-02). With a
-                # sqlite tracking URI and no artifact root, log_dict writes to ./mlruns
-                # under the CURRENT DIRECTORY, not beside the database. The 2026-09-29 dry
-                # run left three such files in a worktree that was later deleted. The
-                # 2026-10-01 rehearsal's run points into another worktree. This list of
-                # pairs the frame tolerance excluded is the evidence for the primary's
-                # sample, so it is written into --output_model_path with the exports. Its
-                # scalars go into params and a tag, which live in the database itself.
-                # The artifact is still logged, as a convenience copy.
-                _pf = {"tolerance": filt.tolerance, "kept": len(kept),
-                       "excluded": len(filt.excluded),
-                       "frame_diff_histogram": {str(k): v for k, v in
-                                                sorted(filt.histogram.items())},
-                       "excluded_pairs": [p["pair"] for p in filt.excluded]}
+                # THE ROW ORDER IS RECORDED beside the exports, and in the run's params and tags.
                 os.makedirs(args.output_model_path, exist_ok=True)
-                _pf_path = os.path.abspath(os.path.join(args.output_model_path,
-                                                        "pref_pair_filter.json"))
-                with open(_pf_path, "w", encoding="utf-8", newline="\n") as _fh:
-                    json.dump(_pf, _fh, indent=1)
+                _vs_path = os.path.abspath(os.path.join(args.output_model_path,
+                                                        "voice_slots.json"))
+                with open(_vs_path, "w", encoding="utf-8", newline="\n") as _fh:
+                    json.dump(voice_plan.record(), _fh, indent=1, ensure_ascii=False)
                     _fh.write("\n")
-                mlflow.log_params({"pref_pairs_kept": len(kept),
-                                   "pref_pairs_excluded": len(filt.excluded),
-                                   "pref_pair_tolerance": filt.tolerance,
-                                   "pref_pair_filter_path": _pf_path,
-                                   "pref_voice_sha256": _voice,
-                                   "pref_init_digest": _weights})
-                mlflow.set_tag("pref_frame_diff_histogram",
-                               json.dumps(_pf["frame_diff_histogram"], separators=(",", ":")))
-                mlflow.log_dict(_pf, "pref_pair_filter.json")
-        else:
-            train_data = [json.loads(line) for line in open(args.train_jsonl).readlines()]
-            if langs is not None:
-                train_data = langs.tag_primary(train_data, args.seed)
-                accelerator.print(f"LANGUAGES | main rows {langs.counts(train_data)}"
-                                  + (f" | replay file {langs.counts(replay_data)}" if replay_data else ""))
-            elif any("language" in r for r in train_data):
-                accelerator.print("NOTE: rows carry a `language` field, which is ignored without --language_plan")
-            dataset = TTSDataset(train_data + (replay_data or []), qwen3tts.processor, config, languages=langs)
-            if voice_plan.multi:
-                # Each batch also carries its rows' voices. Same length, so the same
-                # shuffle; the base collate output is unchanged but for that one key.
-                # A replay row belongs to no voice: its index is never read (languages.add_own_rows).
-                dataset = vb.VoiceTaggedDataset(dataset, voice_plan.voice_indices(train_data)
-                                                + [0] * len(replay_data or []))
-                if accelerator.is_main_process:
-                    # THE ROW ORDER IS RECORDED beside the exports, as the preference
-                    # path records its pair filter, and in the run's params and tags.
-                    os.makedirs(args.output_model_path, exist_ok=True)
-                    _vs_path = os.path.abspath(os.path.join(args.output_model_path,
-                                                            "voice_slots.json"))
-                    with open(_vs_path, "w", encoding="utf-8", newline="\n") as _fh:
-                        json.dump(voice_plan.record(), _fh, indent=1, ensure_ascii=False)
-                        _fh.write("\n")
-                    mlflow.log_params({"voice_count": len(voice_plan.slots),
-                                       "voice_slots_path": _vs_path})
-                    mlflow.set_tag("voice_slots", json.dumps(voice_plan.slots,
-                                                             separators=(",", ":")))
-            # Kept by name: a resume checkpoint records its state and the resume checks it.
-            _data_gen = torch.Generator().manual_seed(args.seed) if args.seed is not None else None
-            _order = {"shuffle": True}
-            if replay_data:
-                dataset = lg.ReplayTagged(dataset, len(train_data))
-                _sampler = lg.ReplaySampler(len(train_data), len(replay_data), args.replay_share, _data_gen)
-                _order = {"sampler": _sampler}
-                accelerator.print(f"REPLAY | {_sampler.drawn} replay rows beside {len(train_data)} main rows per epoch "
-                                  f"({_sampler.drawn / len(_sampler):.1%}), from {len(replay_data)}")
-            train_dataloader = DataLoader(
-                dataset,
-                batch_size=args.batch_size,
-                **_order,
-                collate_fn=dataset.collate_fn,
-                **({"generator": _data_gen} if _data_gen is not None else {}),
-            )
+                mlflow.log_params({"voice_count": len(voice_plan.slots),
+                                   "voice_slots_path": _vs_path})
+                mlflow.set_tag("voice_slots", json.dumps(voice_plan.slots,
+                                                         separators=(",", ":")))
+        # Kept by name: a resume checkpoint records its state and the resume checks it.
+        _data_gen = torch.Generator().manual_seed(args.seed) if args.seed is not None else None
+        _order = {"shuffle": True}
+        if replay_data:
+            dataset = lg.ReplayTagged(dataset, len(train_data))
+            _sampler = lg.ReplaySampler(len(train_data), len(replay_data), args.replay_share, _data_gen)
+            _order = {"sampler": _sampler}
+            accelerator.print(f"REPLAY | {_sampler.drawn} replay rows beside {len(train_data)} main rows per epoch "
+                              f"({_sampler.drawn / len(_sampler):.1%}), from {len(replay_data)}")
+        train_dataloader = DataLoader(
+            dataset,
+            batch_size=args.batch_size,
+            **_order,
+            collate_fn=dataset.collate_fn,
+            **({"generator": _data_gen} if _data_gen is not None else {}),
+        )
 
         # Separate parameter groups so the code predictor can be adapted at a much
         # smaller rate than the talker. get_linear_schedule_with_warmup wraps each
@@ -1477,9 +1348,9 @@ def train():
                 groups, lr=args.lr, weight_decay=0.01, eightbit=eightbit, masters=True,
                 offload_master=getattr(args, "offload_master", False))
             if getattr(args, "offload_master", False) and accelerator.is_main_process:
-                # EXP-013 names a void condition for exactly this: "the offload arm
-                # silently falls back to keeping shadows on the GPU -- the device of
-                # the master tensors must be asserted and logged, not assumed."
+                # An offload that silently falls back to keeping the shadows on the GPU
+                # would make its timing and memory numbers void, so the device of the
+                # master tensors is asserted and logged, not assumed.
                 devs = {str(m.device) for _, m in optimizer._pairs}
                 accelerator.print(f"offload_master: masters on {sorted(devs)}, "
                                   f"{len(optimizer._pairs)} tensors")
@@ -1596,7 +1467,7 @@ def train():
         else:
             _resume = rp.Position()
         _order_checked = not args.resume_from
-        # EXP-013 step-time state. A list plus a one-element list for the
+        # Step-time state. A list plus a one-element list for the
         # previous timestamp, so the closure below needs no `nonlocal`.
         _step_times = []
         _last_step = [time.perf_counter()]
@@ -1605,16 +1476,13 @@ def train():
         # One running mean per voice in the plan; a single-voice phase holds one.
         voice_means = vb.VoiceMeans(voice_plan.names)
         if args.resume_from:
-            # A phase that bakes a voice must continue its running means, or refuse (PR #161 review).
+            # A phase that bakes a voice must continue its running means, or refuse.
             accelerator.print("RESUME " + vb.resume_voice_means(
-                args.resume_from, voice_means, bakes=not pref and not args.keep_speaker_encoder))
+                args.resume_from, voice_means, bakes=not args.keep_speaker_encoder))
 
         def _bake_rows(state_dict):
-            """Both export sites bake through here. The preference path writes its
-            starting v back at row 3000 (readiness gate 7); every SFT phase writes each
-            voice's running mean at its row."""
-            vectors = ({n: v_pref for n in voice_plan.slots} if pref
-                       else voice_means.vectors())
+            """Both export sites bake through here: each voice's running mean at its row."""
+            vectors = voice_means.vectors()
             for _name, _slot in vb.bake_rows(state_dict, voice_plan.slots, vectors):
                 print(f"✓ Speaker embedding injected at index {_slot}"
                       + (f" ({_name}, mean over {voice_means.count[_name]} clips)"
@@ -1625,9 +1493,6 @@ def train():
                 print(f"\n=== Starting Epoch {epoch} ===")
 
             acct = EpochAccounting()
-            if pref:
-                pair_sampler.set_epoch(epoch)
-                pref_acc = [0.0, 0]
 
             for step, batch in enumerate(train_dataloader):
                 if epoch == _resume.epoch and step < _resume.skip:
@@ -1636,201 +1501,186 @@ def train():
                     rp.check_order(_resume, _data_gen)
                     _order_checked = True
                 with accelerator.accumulate(model):
-                    if pref:
-                        # TASK-PARTICLE-DPO-001: one pair, [chosen, rejected], scored
-                        # under the starting v by the same function the reference
-                        # precompute used. No speaker encoder, and no running mean.
-                        assert batch["roles"] == ["chosen", "rejected"], batch["roles"]
-                        sc = pf.score_batch(model.talker, batch, v_pref, args.residual_weight)
-                        pol = pscore.sequence_score(sc["s0"], sc["s1"], args.residual_weight)
-                        ref = pscore.sequence_score(batch["ref_s0"].to(pol.device),
-                                                    batch["ref_s1"].to(pol.device),
-                                                    args.residual_weight)
-                        loss, pst = pscore.objective(
-                            pol[:1], pol[1:], ref[:1], ref[1:], sc["n0"][:1], sc["n1"][:1],
-                            beta=args.dpo_beta, lam=args.sft_anchor_weight,
-                            w_res=args.residual_weight, pref_weight=args.preference_weight)
-                    else:
-                        input_ids = batch['input_ids']
-                        codec_ids = batch['codec_ids']
-                        ref_mels = batch['ref_mels']
-                        text_embedding_mask = batch['text_embedding_mask']
-                        codec_embedding_mask = batch['codec_embedding_mask']
-                        attention_mask = batch['attention_mask']
-                        codec_0_labels = batch['codec_0_labels']
-                        codec_mask = batch['codec_mask']
+                    input_ids = batch['input_ids']
+                    codec_ids = batch['codec_ids']
+                    ref_mels = batch['ref_mels']
+                    text_embedding_mask = batch['text_embedding_mask']
+                    codec_embedding_mask = batch['codec_embedding_mask']
+                    attention_mask = batch['attention_mask']
+                    codec_0_labels = batch['codec_0_labels']
+                    codec_mask = batch['codec_mask']
 
-                        speaker_embedding = model.speaker_encoder(
-                            ref_mels.to(model.device).to(model.dtype)
-                        ).detach()
+                    speaker_embedding = model.speaker_encoder(
+                        ref_mels.to(model.device).to(model.dtype)
+                    ).detach()
 
-                        # THE BAKED VOICE IS THE MEAN OVER THE PHASE, NOT THE FIRST CLIP.
-                        # This used to capture batch 0 and never update again. For a
-                        # single-speaker phase that bakes one arbitrary clip's embedding:
-                        # roughly the right voice, but carrying that clip's noise and
-                        # room. For a BLENDED phase it is actively wrong -- the weights
-                        # learn a mixture while the conditioning vector is whichever
-                        # contributor the shuffle put first, so the shipped voice is a
-                        # pseudonymous speaker chosen at random AND mismatched to what
-                        # actually trained.
-                        #
-                        # The mean over the phase is what makes a blended voice possible:
-                        # feed the speaker phase N similar speakers and index 3000 becomes
-                        # their centroid, which belongs to none of them.
-                        #
-                        # Accumulated in fp32 deliberately. A bf16 running mean stops
-                        # moving once the count passes ~256, because the increment falls
-                        # under the 8-bit mantissa -- which would silently reduce this
-                        # back to "the first few clips" on any real run.
-                        #
-                        # SEVERAL VOICES ARE THE SAME MEAN, ONCE PER VOICE. Under
-                        # --speakers_from_jsonl each row folds into its own voice's mean;
-                        # a batch whose rows are all one voice folds in whole. The
-                        # arithmetic is VoiceMeans.add, which is the code that stood here.
-                        emb = speaker_embedding.float()
-                        if "replay" not in batch:
-                            voice_means.add_batch(emb, batch.get("voice_idx"))
-                        else:                   # other languages' rows train; the voice is this phase's own rows
-                            lg.add_own_rows(voice_means, emb, batch)
+                    # THE BAKED VOICE IS THE MEAN OVER THE PHASE, NOT THE FIRST CLIP.
+                    # This used to capture batch 0 and never update again. For a
+                    # single-speaker phase that bakes one arbitrary clip's embedding:
+                    # roughly the right voice, but carrying that clip's noise and
+                    # room. For a BLENDED phase it is actively wrong -- the weights
+                    # learn a mixture while the conditioning vector is whichever
+                    # contributor the shuffle put first, so the shipped voice is a
+                    # pseudonymous speaker chosen at random AND mismatched to what
+                    # actually trained.
+                    #
+                    # The mean over the phase is what makes a blended voice possible:
+                    # feed the speaker phase N similar speakers and index 3000 becomes
+                    # their centroid, which belongs to none of them.
+                    #
+                    # Accumulated in fp32 deliberately. A bf16 running mean stops
+                    # moving once the count passes ~256, because the increment falls
+                    # under the 8-bit mantissa -- which would silently reduce this
+                    # back to "the first few clips" on any real run.
+                    #
+                    # SEVERAL VOICES ARE THE SAME MEAN, ONCE PER VOICE. Under
+                    # --speakers_from_jsonl each row folds into its own voice's mean;
+                    # a batch whose rows are all one voice folds in whole. The
+                    # arithmetic is VoiceMeans.add, which is the code that stood here.
+                    emb = speaker_embedding.float()
+                    if "replay" not in batch:
+                        voice_means.add_batch(emb, batch.get("voice_idx"))
+                    else:                   # other languages' rows train; the voice is this phase's own rows
+                        lg.add_own_rows(voice_means, emb, batch)
 
-                        input_text_ids = input_ids[:, :, 0]
-                        input_codec_ids = input_ids[:, :, 1]
+                    input_text_ids = input_ids[:, :, 0]
+                    input_codec_ids = input_ids[:, :, 1]
 
-                        text_emb = model.talker.model.text_embedding(input_text_ids)
-                        input_text_embedding = model.talker.text_projection(text_emb) * text_embedding_mask
-                        input_codec_embedding = model.talker.model.codec_embedding(input_codec_ids) * codec_embedding_mask
-                        if langs is None:
-                            input_codec_embedding[:, 6, :] = speaker_embedding
-                        else:                   # one place later on a row with a language
-                            _at = batch["speaker_pos"]
-                            input_codec_embedding[torch.arange(len(_at), device=_at.device), _at, :] = speaker_embedding
+                    text_emb = model.talker.model.text_embedding(input_text_ids)
+                    input_text_embedding = model.talker.text_projection(text_emb) * text_embedding_mask
+                    input_codec_embedding = model.talker.model.codec_embedding(input_codec_ids) * codec_embedding_mask
+                    if langs is None:
+                        input_codec_embedding[:, 6, :] = speaker_embedding
+                    else:                   # one place later on a row with a language
+                        _at = batch["speaker_pos"]
+                        input_codec_embedding[torch.arange(len(_at), device=_at.device), _at, :] = speaker_embedding
 
-                        input_embeddings = input_text_embedding + input_codec_embedding
+                    input_embeddings = input_text_embedding + input_codec_embedding
 
-                        for i in range(1, 16):
-                            codec_i_embedding = model.talker.code_predictor.get_input_embeddings()[i - 1](
-                                codec_ids[:, :, i]
-                            )
-                            codec_i_embedding = codec_i_embedding * codec_mask.unsqueeze(-1)
-                            input_embeddings = input_embeddings + codec_i_embedding
-
-                        # Score the logits directly. Do NOT hand `labels` to the
-                        # talker.
-                        #
-                        # codec_0_labels[:, 1:] is already the correct target for
-                        # inputs_embeds[:, :-1]: logits[i] should predict the token at
-                        # i+1. The original author computed that shift correctly and
-                        # then passed it as `labels`, and Qwen3TTSTalker.forward scores
-                        # through HuggingFace's ForCausalLMLoss, which shifts a second
-                        # time:
-                        #     labels = pad(labels, (0, 1), value=-100)
-                        #     shift_labels = labels[..., 1:]
-                        # so the model was trained to predict the token AFTER next. Loss
-                        # still fell -- t+2 is a perfectly learnable function -- while
-                        # generation got worse the better it was learned, which is why no
-                        # learning rate ever helped.
-                        #
-                        # Measured on the untrained base model, mean over 5 batches:
-                        #     as-written  labels[:, 1:]    10.2322
-                        #     manual CE   targets[:, 1:]    1.3668
-                        #
-                        # Passing labels[:, :-1] also avoids the double shift and is
-                        # WRONG: with batch_size 1 the EOS token sits at the last
-                        # position, so that form silently drops the only supervision for
-                        # stopping and every clip ran to the token ceiling.
-                        outputs = model.talker(
-                            inputs_embeds=input_embeddings[:, :-1, :],
-                            attention_mask=attention_mask[:, :-1],
-                            output_hidden_states=True
+                    for i in range(1, 16):
+                        codec_i_embedding = model.talker.code_predictor.get_input_embeddings()[i - 1](
+                            codec_ids[:, :, i]
                         )
-                        talker_logits = outputs.logits
-                        talker_loss = torch.nn.functional.cross_entropy(
-                            talker_logits.float().reshape(-1, talker_logits.size(-1)),
-                            codec_0_labels[:, 1:].reshape(-1),
-                            ignore_index=-100,
-                        )
-                        if lang_loss is not None:
-                            lang_loss.add(talker_logits, codec_0_labels[:, 1:], batch["language"])
+                        codec_i_embedding = codec_i_embedding * codec_mask.unsqueeze(-1)
+                        input_embeddings = input_embeddings + codec_i_embedding
 
-                        hidden_states = outputs.hidden_states[0][-1]
-                        # Keep only positions where BOTH p and p+1 are real codec frames.
-                        #
-                        # Without the second term, the last kept position of every clip is
-                        # one whose p+1 is NOT a codec frame: measured on 8/8 clips that
-                        # frame is all zeros and its codec_0_labels entry is 2150, the EOS
-                        # token. Pairing it in supervises the code predictor to emit zeros
-                        # for all 15 residual codebooks AT THE TERMINATION BOUNDARY -- the
-                        # exact behaviour this whole investigation is about.
-                        #
-                        # It is ~1% of rows and costs only +0.04 nats overall (5.7130 vs
-                        # 5.6738), so it would never have shown up as a bad loss curve. That
-                        # row on its own scores 9.2877.
-                        sub_mask = codec_mask[:, :-1] & codec_mask[:, 1:]
-                        talker_hidden_states = hidden_states[sub_mask]
+                    # Score the logits directly. Do NOT hand `labels` to the
+                    # talker.
+                    #
+                    # codec_0_labels[:, 1:] is already the correct target for
+                    # inputs_embeds[:, :-1]: logits[i] should predict the token at
+                    # i+1. The original author computed that shift correctly and
+                    # then passed it as `labels`, and Qwen3TTSTalker.forward scores
+                    # through HuggingFace's ForCausalLMLoss, which shifts a second
+                    # time:
+                    #     labels = pad(labels, (0, 1), value=-100)
+                    #     shift_labels = labels[..., 1:]
+                    # so the model was trained to predict the token AFTER next. Loss
+                    # still fell -- t+2 is a perfectly learnable function -- while
+                    # generation got worse the better it was learned, which is why no
+                    # learning rate ever helped.
+                    #
+                    # Measured on the untrained base model, mean over 5 batches:
+                    #     as-written  labels[:, 1:]    10.2322
+                    #     manual CE   targets[:, 1:]    1.3668
+                    #
+                    # Passing labels[:, :-1] also avoids the double shift and is
+                    # WRONG: with batch_size 1 the EOS token sits at the last
+                    # position, so that form silently drops the only supervision for
+                    # stopping and every clip ran to the token ceiling.
+                    outputs = model.talker(
+                        inputs_embeds=input_embeddings[:, :-1, :],
+                        attention_mask=attention_mask[:, :-1],
+                        output_hidden_states=True
+                    )
+                    talker_logits = outputs.logits
+                    talker_loss = torch.nn.functional.cross_entropy(
+                        talker_logits.float().reshape(-1, talker_logits.size(-1)),
+                        codec_0_labels[:, 1:].reshape(-1),
+                        ignore_index=-100,
+                    )
+                    if lang_loss is not None:
+                        lang_loss.add(talker_logits, codec_0_labels[:, 1:], batch["language"])
 
-                        # A SECOND OFF-BY-ONE, in the frame pairing -- independent of the
-                        # label double-shift handled below.
-                        #
-                        # The talker ran on input_embeddings[:, :-1, :] and talker_loss
-                        # scores it against codec_0_labels[:, 1:], so hidden_states[p] is
-                        # the state that predicts frame p+1. It was being paired with
-                        # codec_ids[codec_mask], which is frame p -- conditioning each
-                        # frame's residual codebooks on the state for the frame before it.
-                        #
-                        # The inference path settles which is correct: Qwen3TTSTalker.forward
-                        # calls the code predictor with (past_hidden, last_id_hidden) -- the
-                        # PREVIOUS step's state together with the codebook-0 token that state
-                        # produced -- to generate that frame's codebooks 1-15. Training has to
-                        # match, so the state at p pairs with the codec frame at p+1.
-                        #
-                        # Measured on identical rows, 46,588 frames, mean CE per head:
-                        #     as-written (frame p)    6.9008
-                        #     corrected  (frame p+1)  5.6439
-                        #     marginal entropy floor  7.1787
-                        # Head 0 is the tell. It predicts codebook 1, the most predictable of
-                        # the fifteen (marginal 6.200), and scored 8.876 as-written -- worse
-                        # than ignoring the model, and the worst of all 15 heads. Corrected it
-                        # scores 2.857, and the heads become a proper residual-VQ ladder
-                        # rising 2.86 -> 6.57 with every head beating its own marginal.
-                        #
-                        # Same mask on both sides, so the row count is unchanged.
-                        talker_codec_ids = codec_ids[:, 1:][sub_mask]
+                    hidden_states = outputs.hidden_states[0][-1]
+                    # Keep only positions where BOTH p and p+1 are real codec frames.
+                    #
+                    # Without the second term, the last kept position of every clip is
+                    # one whose p+1 is NOT a codec frame: measured on 8/8 clips that
+                    # frame is all zeros and its codec_0_labels entry is 2150, the EOS
+                    # token. Pairing it in supervises the code predictor to emit zeros
+                    # for all 15 residual codebooks AT THE TERMINATION BOUNDARY -- the
+                    # exact behaviour this whole investigation is about.
+                    #
+                    # It is ~1% of rows and costs only +0.04 nats overall (5.7130 vs
+                    # 5.6738), so it would never have shown up as a bad loss curve. That
+                    # row on its own scores 9.2877.
+                    sub_mask = codec_mask[:, :-1] & codec_mask[:, 1:]
+                    talker_hidden_states = hidden_states[sub_mask]
 
-                        sub_talker_logits, sub_talker_loss_buggy = model.talker.forward_sub_talker_finetune(
-                            talker_codec_ids, talker_hidden_states
-                        )
+                    # A SECOND OFF-BY-ONE, in the frame pairing -- independent of the
+                    # label double-shift handled below.
+                    #
+                    # The talker ran on input_embeddings[:, :-1, :] and talker_loss
+                    # scores it against codec_0_labels[:, 1:], so hidden_states[p] is
+                    # the state that predicts frame p+1. It was being paired with
+                    # codec_ids[codec_mask], which is frame p -- conditioning each
+                    # frame's residual codebooks on the state for the frame before it.
+                    #
+                    # The inference path settles which is correct: Qwen3TTSTalker.forward
+                    # calls the code predictor with (past_hidden, last_id_hidden) -- the
+                    # PREVIOUS step's state together with the codebook-0 token that state
+                    # produced -- to generate that frame's codebooks 1-15. Training has to
+                    # match, so the state at p pairs with the codec frame at p+1.
+                    #
+                    # Measured on identical rows, 46,588 frames, mean CE per head:
+                    #     as-written (frame p)    6.9008
+                    #     corrected  (frame p+1)  5.6439
+                    #     marginal entropy floor  7.1787
+                    # Head 0 is the tell. It predicts codebook 1, the most predictable of
+                    # the fifteen (marginal 6.200), and scored 8.876 as-written -- worse
+                    # than ignoring the model, and the worst of all 15 heads. Corrected it
+                    # scores 2.857, and the heads become a proper residual-VQ ladder
+                    # rising 2.86 -> 6.57 with every head beating its own marginal.
+                    #
+                    # Same mask on both sides, so the row count is unchanged.
+                    talker_codec_ids = codec_ids[:, 1:][sub_mask]
 
-                        # THE LABELS ARE SHIFTED TWICE UPSTREAM. Do not use the returned loss.
-                        #
-                        # forward_sub_talker_finetune hands forward_finetune labels that are
-                        # ALREADY shifted (codec_ids[:, 1:]), and forward_finetune then applies
-                        # ForCausalLMLoss, which shifts again (logits[..., :-1, :] against
-                        # labels[..., 1:]). The 15 heads are already aligned to the 15 residual
-                        # codebooks -- head j emits codebook j+1 -- so the second shift trains
-                        # every head on the NEXT codebook's targets and drops head 15 from the
-                        # loss entirely.
-                        #
-                        # Same bug as ms-swift PR #9752 (merged 2026-07-20). It is still present
-                        # in QwenLM/Qwen3-TTS main as of 022e286, so there is nothing to pull;
-                        # and ms-swift is not a dependency here, so there is nothing to merge.
-                        # It is fixed HERE rather than in the submodule because a working-tree
-                        # edit to a gitlinked submodule is captured by no commit and would not
-                        # survive a fresh clone or reach the GCP VM, which unpacks its own copy
-                        # of the source from GCS.
-                        #
-                        # The tell: sub-talker loss logged 9.03-11.32 across our runs, against
-                        # ln(2048) = 7.62 for uniform random. A pretrained module cannot score
-                        # worse than chance on its own task unless the targets are misaligned.
-                        #
-                        # sub_talker_logits is (N, 15, V) and already lines up with
-                        # talker_codec_ids[:, 1:]. Score them directly, with no shift.
-                        sub_labels = talker_codec_ids[:, 1:]
-                        sub_talker_loss = torch.nn.functional.cross_entropy(
-                            sub_talker_logits.float().reshape(-1, sub_talker_logits.size(-1)),
-                            sub_labels.reshape(-1),
-                        )
+                    sub_talker_logits, sub_talker_loss_buggy = model.talker.forward_sub_talker_finetune(
+                        talker_codec_ids, talker_hidden_states
+                    )
 
-                        loss = talker_loss + args.sub_talker_weight * sub_talker_loss
+                    # THE LABELS ARE SHIFTED TWICE UPSTREAM. Do not use the returned loss.
+                    #
+                    # forward_sub_talker_finetune hands forward_finetune labels that are
+                    # ALREADY shifted (codec_ids[:, 1:]), and forward_finetune then applies
+                    # ForCausalLMLoss, which shifts again (logits[..., :-1, :] against
+                    # labels[..., 1:]). The 15 heads are already aligned to the 15 residual
+                    # codebooks -- head j emits codebook j+1 -- so the second shift trains
+                    # every head on the NEXT codebook's targets and drops head 15 from the
+                    # loss entirely.
+                    #
+                    # Same bug as ms-swift PR #9752 (merged 2026-07-20). It is still present
+                    # in QwenLM/Qwen3-TTS main as of 022e286, so there is nothing to pull;
+                    # and ms-swift is not a dependency here, so there is nothing to merge.
+                    # It is fixed HERE rather than in the submodule because a working-tree
+                    # edit to a gitlinked submodule is captured by no commit and would not
+                    # survive a fresh clone or reach the GCP VM, which unpacks its own copy
+                    # of the source from GCS.
+                    #
+                    # The tell: sub-talker loss logged 9.03-11.32 across our runs, against
+                    # ln(2048) = 7.62 for uniform random. A pretrained module cannot score
+                    # worse than chance on its own task unless the targets are misaligned.
+                    #
+                    # sub_talker_logits is (N, 15, V) and already lines up with
+                    # talker_codec_ids[:, 1:]. Score them directly, with no shift.
+                    sub_labels = talker_codec_ids[:, 1:]
+                    sub_talker_loss = torch.nn.functional.cross_entropy(
+                        sub_talker_logits.float().reshape(-1, sub_talker_logits.size(-1)),
+                        sub_labels.reshape(-1),
+                    )
+
+                    loss = talker_loss + args.sub_talker_weight * sub_talker_loss
 
                     accelerator.backward(loss)
 
@@ -1844,13 +1694,13 @@ def train():
                         optimizer.zero_grad()
                         optimizer_steps += 1
                         _recent_losses.append(float(loss.detach()))
-                        # PER-STEP SIGNALS (SFT path). The pre-clip total gradient norm and the two loss terms, at
+                        # PER-STEP SIGNALS. The pre-clip total gradient norm and the two loss terms, at
                         # every optimizer step: a learning rate that is too high shows first as a climbing norm or a
                         # sub-talker term that rises while the talker term falls, and the epoch means below show it
                         # only after the epoch. With gradient accumulation the loss terms are the step's LAST
                         # micro-batch, not its mean. The scalars are read after the update; the step's arithmetic is
                         # unchanged.
-                        if not pref and accelerator.is_main_process:
+                        if accelerator.is_main_process:
                             _sl = {"grad_norm": float(_grad_norm) if _grad_norm is not None else float("nan"),
                                    "talker_loss": float(talker_loss.detach()),
                                    "sub_talker_loss": float(sub_talker_loss.detach()),
@@ -1903,7 +1753,7 @@ def train():
                                               else None),
                                 languages=language_state,
                                 voice_means=voice_means)
-                        # EXP-013. Nothing in this trainer measured how long a step
+                        # THE STEP TIME. Nothing in this trainer used to measure how long a step
                         # takes, so a throughput question could only be answered by
                         # dividing total wall clock by the step count -- which buries
                         # a ~60 s model load in the number, the exact confound that
@@ -1928,38 +1778,12 @@ def train():
                                 f"STEPTIME step={optimizer_steps} last={_step_times[-1]:.3f}s")
 
                 # ONCE PER MICRO-BATCH, and BEFORE the max_steps break so the batch
-                # that completes the final optimiser step is counted. BUG-TRAIN-001:
+                # that completes the final optimiser step is counted. A bug fixed here:
                 # this block sat indented under the epoch-level STEPTIMES print below,
                 # so it ran once per epoch against the last micro-batch and every
                 # "Avg Loss" and MLflow train_loss point was a single batch. Moved,
                 # not rewritten; the optimiser path above is untouched.
-                if accelerator.is_main_process and pref:
-                    # EpochAccounting's three slots are plain sums; on this path they
-                    # carry the preference term, the anchor and the margin.
-                    current_loss = acct.add(loss, pst["pref"], pst["sft"], pst["margin_mean"])
-                    global_step += 1
-                    pref_acc[0] += float(pst["accuracy"])
-                    pref_acc[1] += 1
-                    # Item 5, every pair: both clips' scores as sums and per token, the
-                    # rewards, the margin, and whether chosen beat rejected.
-                    _den = (sc["n0"] + args.residual_weight * sc["n1"]).float()
-                    _m = {"train_loss": current_loss,
-                          "learning_rate": scheduler.get_last_lr()[0],
-                          "pref_loss": float(pst["pref"]), "sft_loss": float(pst["sft"]),
-                          "pref_margin": float(pst["margin_mean"]),
-                          "pref_accuracy": float(pst["accuracy"]),
-                          "pref_chosen_logp": float(pol[0]),
-                          "pref_rejected_logp": float(pol[1]),
-                          "pref_chosen_logp_per_token": float(pol[0] / _den[0]),
-                          "pref_rejected_logp_per_token": float(pol[1] / _den[1]),
-                          "pref_reward_chosen": args.dpo_beta * float(pol[0] - ref[0]),
-                          "pref_reward_rejected": args.dpo_beta * float(pol[1] - ref[1])}
-                    mlflow.log_metrics(_m, step=global_step)
-                    if step % 10 == 0 or global_step <= 3:
-                        accelerator.print(
-                            f"PREF_STEP epoch={epoch} step={step} global_step={global_step} "
-                            + " ".join(f"{k}={v!r}" for k, v in sorted(_m.items())))
-                elif accelerator.is_main_process:
+                if accelerator.is_main_process:
                     current_loss = acct.add(loss, talker_loss, sub_talker_loss,
                                             sub_talker_loss_buggy)
                     global_step += 1
@@ -1998,14 +1822,7 @@ def train():
             means = acct.means()
             if means is not None:
                 epoch_avg_loss = means["loss"]
-                if accelerator.is_main_process and pref:
-                    print(f"✅ Epoch {epoch} finished | Avg Loss: {epoch_avg_loss:.4f}"
-                          f" over {acct.batches} pairs"
-                          f" | pref {means['talker']:.4f} | sft {means['sub']:.4f}"
-                          f" | margin {means['sub_buggy']:+.4f}"
-                          f" | accuracy {pref_acc[0] / max(pref_acc[1], 1):.3f}")
-                    mlflow.log_metric("epoch_avg_loss", epoch_avg_loss, step=epoch)
-                elif accelerator.is_main_process:
+                if accelerator.is_main_process:
                     print(f"✅ Epoch {epoch} finished | Avg Loss: {epoch_avg_loss:.4f}"
                           f" over {acct.batches} micro-batches"
                           f" | talker {means['talker']:.4f}"
@@ -2064,7 +1881,7 @@ def train():
                 if not args.full_ft:
                     unwrapped.unmerge_adapter()
 
-            # BUG-TRAIN-008: --max_steps ends the RUN. The batch loop breaks at the limit;
+            # --max_steps ends the RUN. The batch loop breaks at the limit;
             # without this every remaining epoch still started, ran a micro-batch (which
             # could take another optimiser step), fed the voice mean another clip and
             # wrote another export. The epoch the limit fell in keeps its summary and its
@@ -2098,8 +1915,8 @@ def train():
                 # 40-BYTE EMPTY HEADER into every checkpoint this project has ever
                 # exported. 27 of them, undetected for weeks, because nothing reads the
                 # file at run time. The adapters were never lost, only never written:
-                # each one was recoverable by SVD of merged-minus-base, which is what
-                # scripts/release/recover_lora.py had to do to ship the release.
+                # each one was recoverable by SVD of merged-minus-base, which is how
+                # an adapter had to be made for a release.
                 adapter_dir = os.path.join(final_dir, "lora_adapter")
                 unwrapped.save_pretrained(adapter_dir)
 
@@ -2115,7 +1932,7 @@ def train():
                         f"{_ad} holds ZERO tensors. The adapter was saved after the "
                         f"merge, or the model carried no adapter. This is the exact "
                         f"defect that produced 27 empty adapters; refusing to write a "
-                        f"28th. See docs/okf/operations/the-adapter-is-recoverable.md")
+                        f"28th.")
                 print(f"✅ LoRA adapter saved at {adapter_dir} ({_n} tensors)")
 
                 clean_model = unwrapped.merge_and_unload()

@@ -3,20 +3,19 @@
 same held-out lines, the same seeds and the same backend. The tests may VETO; they never close. Passing makes a
 candidate eligible for the owner's ear, not better.
 
-Codified by the owner on 2026-10-19 (the lab's release-gate concept). This file states the tests and thresholds of
-that concept as code, reading the store layers the recipe already makes. It is NOT the lab's reference
-implementation (exp093 -> exp071/exp073/exp089/exp097, an experiment chain), and where the two differ that is said
-below rather than hidden.
+Codified on 2026-10-19 (docs/release-gate.md). This file states those tests and thresholds as code, reading the store
+layers the recipe already makes. It is NOT the lab's reference implementation, which is a chain of experiment
+scripts, and where the two differ that is said below rather than hidden.
 
     A1  edges        edges v2 peak_db_rel_speech, lead and trail, paired by clip; Wilcoxon one-sided that the
                      candidate is LOWER, Bonferroni over 4 tests (2 voices x 2 ends) at 0.05      PRIMARY
-    A2  length bars  NOT RUN HERE. The lab's bars are exp059's calibrated duration bars (render_ship_ab.py measure),
-                     part of the experiment chain. Reported as not run; the verdict says Part A is incomplete.
+    A2  length bars  NOT RUN HERE. The lab's bars are calibrated duration bars, part of that experiment chain.
+                     Reported as not run; the verdict says Part A is incomplete.
     A3  last char    Qwen3-ASR last character lost, script folded (see below), exact McNemar one-sided, worse at
                      p < 0.05; the stored last_char_match is REPORTED beside it                    VETO
     A4  CER          Qwen3-ASR CER per clip: Wilcoxon one-sided higher at p < 0.05 AND median more than 0.03 above
-                     the baseline's (the concept's rule). The lab's exp071 vetoed on the Wilcoxon alone, so EXP-099
-                     D1's "CER veto" (median 0.100 against 0.083, +0.017) does not fire under the codified rule.
+                     the baseline's. The lab's script vetoed on the Wilcoxon alone, so the "CER veto" it gave the D1
+                     build (median 0.100 against 0.083, +0.017) does not fire under the codified rule.
                      A4 rules on the script-folded CER (see below); the stored CER is REPORTED     VETO
 
     Script folding (A3 and A4). The reference text is traditional Chinese, and the recogniser sometimes writes the
@@ -33,7 +32,7 @@ below rather than hidden.
     A6  runaways     ARTICULATED time (the speech span less its internal pauses of 0.25 s or more, audio_trim's
                      silence_report on the clip's FLAC) longer than twice the baseline's on the same clip: more than
                      the baseline's count the other way + 5. Until 2026-10-24 A6 read the whole speech span, so one
-                     pause in a 1-second line doubled it: EXP-108 seed 1's 343 vetoed on 11 such clips, every one
+                     pause in a 1-second line doubled it: one build's 343 voice was vetoed on 11 such clips, every one
                      carrying a 0.5-1.9 s pause, 4 left without its longest pause. The span count is REPORTED  VETO
     A9  pauses       clips with an internal pause of 1 s or more (rules pause_s), exact McNemar one-sided, more than
                      the baseline's at p < 0.05: a stall mid-line is its own failure, so it is counted on its own
@@ -78,7 +77,7 @@ LAYERS = (("energy", {}), ("edges", {}), ("f0", {}), ("g2p", {}), ("align", {"al
 
 # ---------------------------------------------------------------------------------------------- statistics
 def wilcoxon_one_sided(x: list[float]) -> float:
-    """One-sided signed-rank p for median(x) > 0, normal approximation with ties averaged (the lab's exp059)."""
+    """One-sided signed-rank p for median(x) > 0, normal approximation with ties averaged."""
     x = [v for v in x if v != 0]
     n = len(x)
     if n == 0:
@@ -157,7 +156,7 @@ def ensure_layers(coll: str, templates: str) -> None:
 
 def liveliness(coll: str) -> dict:
     """Per clip, inside the edges core: pitch range p5-p95 of voiced F0 (st), loudness range p10-p90 of the 10 ms
-    level over voiced frames (dB), characters per second (the lab's exp074.liveliness)."""
+    level over voiced frames (dB), characters per second."""
     st = _store()
     import steps
     s = st.Store(coll)
@@ -319,7 +318,7 @@ def gate(cand: str, base: str, cand_rows: list[dict], base_rows: list[dict], tem
         T["A1_edges"][end] = {"n": len(d), "median_baseline": med([b for b, _ in pr]), "median_candidate": med([a for _, a in pr]),
                               "median_diff_baseline_minus_candidate": med(d), "p_candidate_lower": round(p, 6),
                               "alpha": alpha, "candidate_lower": p < alpha}
-    T["A2_length_bars"] = {"run": False, "why": "the lab's exp059 duration bars are not part of the recipe (TODO)"}
+    T["A2_length_bars"] = {"run": False, "why": "the lab's calibrated duration bars are not part of the recipe (TODO)"}
     T["A3_last_char"], T["A4_cer"] = intelligibility_tests(ids, ax, ay, folded_asr(cand, ids, t2s),
                                                            folded_asr(base, ids, t2s), rules)
     T["A5_tone"] = tone_bootstrap(tone_counts(cand, templates), tone_counts(base, templates), rules["tone"])

@@ -1,16 +1,15 @@
-"""The detached-tail detector (EXP-059's registered rule, "union-v1"): the `tails` store step, and through it the
+"""The detached-tail detector (the rule "union-v1"): the `tails` store step, and through it the
 `final` step the checkpoint card's particle row reads.
 
-Extracted from the lab's build_pairs.py (the DPO pair builder), whose pair-building code the recipe does not use.
-The functions and constants below are unchanged, so steps.tails' code hash (store.Step.code_deps -> tail_code)
-names the same detector.
+Extracted from a larger script of the lab's, whose other code the recipe does not use. The functions and constants
+below are its own, unchanged; steps.tails' code hash (store.Step.code_deps -> tail_code) covers them.
 """
 from __future__ import annotations
 
-# A DETACHED TAIL (owner's screenshot, 2026-10-10): the sentence ends, the model waits (median 1.24 s), emits a
-# short sound (median 0.08 s), then stops. 57 of 3,432 pool renders (1.7%). The render's speech span runs to the
-# stray sound, so the length bars caught 24 of them only by accident, as runaway or stalled, and one reached the
-# PoC's pairs as a CHOSEN clip. A functional failure, no judgement needed, so a metric may veto it.
+# A DETACHED TAIL (first seen 2026-10-10): the sentence ends, the model waits (median 1.24 s), emits a
+# short sound (median 0.08 s), then stops. 57 of 3,432 renders (1.7%). The render's speech span runs to the
+# stray sound, so the length bars caught 24 of them only by accident, as runaway or stalled, and one passed as a
+# good clip. A functional failure, no judgement needed, so a metric may veto it.
 TAIL_GAP_S = 0.4          # a pause at least this long before the last sound
 TAIL_MAX_S = 0.6          # and the last sound no longer than this
 TAIL_FLOOR_DB = -40.0     # active = within 40 dB of the clip's loudest 20 ms
@@ -58,14 +57,14 @@ def detached_tail_of(y, sr: int, floor_db: float = TAIL_FLOOR_DB, gap_s: float =
     return None
 
 
-# THE VOICED RULE (owner's second screenshot, 2026-10-10, clip 3de003d9c14cf3c5-d3): a quiet voiced murmur after the
-# pause, peaking at the energy rule's -40 dB, which the energy rule missed. 60 pool renders by this rule, 57 by the
-# energy rule, 22 by both: a tail is either a loud stretch or a voiced one, so the veto is their UNION (95, 2.8%).
-# EXP-059 registered this as its detector D (2026-10-10, rule hash c5ec140628ff2bf4); change nothing without a new
-# registration. Ported from the session's analysis script unchanged, so the pool's counts reproduce exactly.
+# THE VOICED RULE (2026-10-10): a quiet voiced murmur after the pause, peaking at the energy rule's -40 dB, which the
+# energy rule missed. 60 of those renders by this rule, 57 by the energy rule, 22 by both: a tail is either a
+# loud stretch or a voiced one, so the veto is their UNION (95, 2.8%).
+# This is detector D, fixed 2026-10-10: a change is a new rule and needs a new TAIL_RULE. Ported unchanged from the
+# analysis script that made these counts.
 TAIL_VOICED_DB = 6.0      # the last voiced run peaks at least this far above the median level of the gap before it
 TAIL_PYIN = {"fmin": 65, "fmax": 500, "frame_length": 2048}
-# EXP-059's D_loose, for HIDING only (a tail made quieter or closer, so D no longer sees it); never for pairs.
+# D_loose, for HIDING only: a tail made quieter or closer, so that D no longer sees it.
 TAIL_LOOSE = {"floor_db": -50.0, "gap_s": 0.25, "max_s": 0.8, "voiced_db": 3.0}
 TAIL_RULE = "union-v1"    # the cache key: bump it when any TAIL_ constant changes
 
@@ -120,7 +119,7 @@ def pyin_voiced(y, sr: int):
 
 
 def tails_of(y, sr: int) -> dict:
-    """EXP-059's D (strict) and D_loose on one clip, one pYIN pass. Each is None or the firing rule's span, with
+    """D (strict) and D_loose on one clip, one pYIN pass. Each is None or the firing rule's span, with
     "rule" naming energy, voiced or both; where both fire, the energy rule's span is reported."""
     voiced = pyin_voiced(y, sr)
     out = {}

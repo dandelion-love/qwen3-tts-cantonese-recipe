@@ -7,7 +7,7 @@ one clip start late has learned something about that arm that has nothing to do 
 how it reads.
 
 THE MEASUREMENT HAZARD, which is the reason the raw duration is still returned.
-`codepred_probe.py` calls a clip a runaway when its seconds-per-character exceeds
+A runaway test calls a clip a runaway when its seconds-per-character exceeds
 twice a measured control. That statistic is computed from total duration. If a clip's
 excess length is trailing silence rather than speech, then trimming first changes
 what "runaway" means, and every stored runaway rate was measured on untrimmed audio.
@@ -36,8 +36,7 @@ def trim_edges(y: np.ndarray, sr: int, max_edge_s: float = 1.0,
     `start_sample` / `end_sample` / `raw_samples` are the EXACT integer bounds: the
     returned audio is `y[start_sample:end_sample]` of the `raw_samples`-long input.
     The rounded seconds beside them cannot tie a judged clip back to the codec
-    frames it was decoded from (TASK-PARTICLE-CODES-001, R2 of the DPO task); these
-    can. Present on every return path, including the ones that cut nothing.
+    frames it was decoded from; these can. Present on every return path, including the ones that cut nothing.
     """
     if y.ndim > 1:
         y = y.mean(axis=1)

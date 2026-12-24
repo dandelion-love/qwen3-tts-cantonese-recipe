@@ -1,6 +1,6 @@
 # Where the v0.0.5 build's data starts
 
-The owner's decision for the from-scratch build (2026-10-22): **"Start from the raw clips on disk."** Two of the three sets cannot be re-selected by download:
+The from-scratch build (2026-10-22) starts from the raw clips already on disk. Two of the three sets cannot be re-selected by download:
 
 ![The three sets and where each comes from](images/data-sets.svg)
 

@@ -1,6 +1,6 @@
-"""A stepwise, branchable store for per-clip analysis of Cantonese speech (W44, 2026-10-10).
+"""A stepwise, branchable store for per-clip analysis of Cantonese speech (2026-10-10).
 
-The owner's terms: keep to raw as much as possible, add to the data step by step, and be able to branch and go back.
+What it was asked to do: keep to raw as much as possible, add to the data step by step, and be able to branch and go back.
 So:
 
 * RAW IS NEVER WRITTEN. A collection's layer 0 (`ingest`) records each clip's absolute path and sha256, and every
