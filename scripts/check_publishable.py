@@ -3,21 +3,21 @@
 WHY THIS IS A SCRIPT AND NOT A PARAGRAPH. `.gitignore` blocks `*.jsonl` wholesale
 because prepared/train manifests carry `audio_codes` that decode back to
 near-original audio, and one reached a public fork on 2026-08-24 -- after 2,004
-corpus .wav files were already committed, which ignoring does not untrack. The one
-narrow exception, for `benchmarks/EXPERIMENTS.jsonl`, documents its own standard:
+corpus .wav files were already committed, which ignoring does not untrack. The lab
+made one narrow exception, for a log file, and wrote its standard down beside it:
 
     verified 0 CJK characters, 0 contributor identifiers, no audio_codes
 
-That verification was done once, by hand, in prose. It is now FALSE: that file
-currently holds 8 CJK characters. They are harmless -- 要緊, 關係 and the known-hard
-set, written by me in a block note ABOUT a detector -- but the claim gating the file
-is no longer true of the file, and nobody would have noticed. Granting a second
-exception on the same basis would inherit a gate that has already drifted.
+That verification was done once, by hand, in prose, and it became FALSE: the file
+later held 8 CJK characters. They were harmless -- 要緊, 關係 and the known-hard
+set, in a note ABOUT a detector -- but the claim gating the file was no longer true
+of the file, and nobody would have noticed. Granting a second exception on the same
+basis would inherit a gate that has already drifted.
 
 So the standard becomes executable. Run it, do not quote it.
 
-    python scripts/common/check_publishable.py --path benchmarks/QUEUE.jsonl
-    python scripts/common/check_publishable.py --self-test
+    python scripts/check_publishable.py --path docs/measuring.md
+    python scripts/check_publishable.py --self-test
 
 THE TEST THAT MATTERS is not "does this file mention restricted material" but
 "could any of it be RECONSTRUCTED from this file". Those give very different
@@ -66,9 +66,9 @@ CODES = re.compile(r'"audio_codes"\s*:\s*\[')
 #
 # `check_clean_room`'s base64 rules do not reach any of them either: decimal digits and
 # commas are not a base64 run, and the decoded-magic test has nothing to decode. So a
-# file carrying the same integers that leaked in 2026-08 passed the ENFORCED direction
-# -- `--paths`, the call site `gcs-sync.yml` branches on between `rsync` and `git add`.
-# Demonstrated through that call site before this rule existed, not theorised.
+# file carrying the same integers that leaked in 2026-08 passed check_clean_room's
+# `--paths`, the check the lab runs on files copied in from outside before `git add`.
+# Demonstrated through that check before this rule existed, not theorised.
 #
 # The second net therefore refuses on SHAPE: a large integer-only bracketed literal,
 # whatever key introduces it, or none. The key was the attacker's free variable; the
@@ -79,19 +79,18 @@ CODES = re.compile(r'"audio_codes"\s*:\s*\[')
 # check_clean_room.py, because a number picked for feel is the thing that gets the gate
 # switched off.
 #
-#   WHAT THE REPOSITORY LEGITIMATELY CARRIES. Every tracked file was walked for the
-#   largest bracketed region containing nothing but integers, separators and nested
+#   WHAT A REPOSITORY LEGITIMATELY CARRIES. Every tracked file of the lab was walked for
+#   the largest bracketed region containing nothing but integers, separators and nested
 #   brackets. 284 files contain one. The ceiling is **48** -- a 24-pair defect-loci
-#   list in benchmarks/exp000/results.json and the same rows in EXPERIMENTS.jsonl.
-#   Five files reach 32 or more; NONE reaches 64. Test fixtures, seeds, tensor shapes
-#   and segment-index lists all sit far below.
+#   list in one listening study's results. Five files reach 32 or more; NONE reaches 64.
+#   Test fixtures, seeds, tensor shapes and segment-index lists all sit far below.
 #
-#   WHAT A PAYLOAD LOOKS LIKE. Dataset-Cantonese-Training/dataset.py annotates the
-#   field `# t, 16` -- sixteen codebook tokens per frame -- and benchmarks/codes/
-#   control-n92.json puts the codec at exactly 12.5 frames per second (222 frames /
-#   17.76 s, and 140 / 11.2, and 113 / 9.04). That is **200 integers per second of
-#   audio**. cc0_voice6 is 343 clips in 0.54 h, a 5.7 s mean clip, so one average row
-#   of a prepared manifest is about 1,130 integers.
+#   WHAT A PAYLOAD LOOKS LIKE. trainer/dataset.py annotates the field `# t, 16` --
+#   sixteen codebook tokens per frame -- and three measured clips put the codec at
+#   exactly 12.5 frames per second (222 frames / 17.76 s, and 140 / 11.2, and
+#   113 / 9.04). That is **200 integers per second of audio**. The speaker set of 343
+#   clips is 0.54 h, a 5.7 s mean clip, so one average row of a prepared manifest is
+#   about 1,130 integers.
 #
 # 256 sits 5.3x above everything the tree actually holds and catches any clip longer
 # than 1.28 seconds -- under a quarter of one average clip here.
@@ -112,7 +111,7 @@ CODES = re.compile(r'"audio_codes"\s*:\s*\[')
 #     for the accidental and the shape-shifted, and `CODES` above -- which has no size
 #     floor at all -- remains the primary net for the ordinary key form.
 #   * FLOATS. The walk requires integers: no decimal point, no exponent. That is what
-#     spares the 32-float latency arrays in benchmarks/*.json and every future
+#     spares the 32-float latency arrays in benchmark results and every future
 #     embedding, probability vector or confusion matrix, which is the single biggest
 #     false-positive saving available here. It costs nothing against real codes, which
 #     are integral by construction -- dataset.py reads them straight into a
@@ -182,8 +181,8 @@ def max_int_array(raw: str) -> int:
 # Numbered clips under the research corpus's audio directory.
 #
 # THE DIRECTORY IS OFTEN REACHED THROUGH A VARIABLE. Matching only the literal
-# path missed scripts/experiments/codepred/rank_sweep.sh and three lane scripts in the predecessor,
-# every one of which sets DATA=$REPO/Dataset-Cantonese-Training and then names
+# path missed four shell scripts in the lab's earlier repository, every one of which
+# sets DATA=$REPO/Dataset-Cantonese-Training and then names
 # `$DATA/audio/8026.wav` -- beside REFTEXT holding that clip's verbatim
 # transcript. A missed clip is worse than a false positive: a false positive
 # gets argued with, a miss reports clean. Any `<var>/audio/<digits>.wav` counts.
@@ -195,22 +194,22 @@ CORPUS_CLIP = re.compile(
     r"|\$\{?\w+\}?/audio/\d+\.wav"
     # ...and pathlib joins it the same way python does:
     #   VOICE = DATA / "audio" / "7668.wav"
-    # overnight_plan.py named the reference voice for a whole night of scoring
+    # One script named the reference voice for a whole night of scoring
     # like this, and the two patterns above walked straight past it.
     r'|/\s*"audio"\s*/\s*"\d+\.wav"'
     r'|/\s*"audio/\d+\.wav"')
 # Common Voice client_ids are 128 hex characters. Git and HuggingFace object hashes
 # are 40, and a model snapshot path carries one -- the first version of this matched
-# 40+ and BLOCKED QUEUE.jsonl on
+# 40+ and BLOCKED a log file on
 # `snapshots/0c0e3051f131929182e2c023b9537f8b1c68adfe`, a model revision with no
 # person behind it. A gate that blocks on a model hash gets overridden by hand, and
 # an overridden gate is not a gate.
 #
 # 64 DID NOT SEPARATE THEM EITHER, and "64 or more" is the reason why: a sha256
 # digest is exactly 64 hex, so every Docker image digest, pip lock hash and frozen
-# manifest checksum in this repository read as a contributor. That blocked
-# gcp_fft_startup.sh, gcp_startup.sh, docker/Dockerfile, requirements.lock.txt and
-# four benchmark result files, none of which has a person behind it. Match the
+# manifest checksum in the lab read as a contributor. That blocked two startup
+# scripts, a Dockerfile, a lock file and four benchmark result files, none of which
+# has a person behind it. Match the
 # client_id's own length exactly instead -- 128 -- which no content digest reaches.
 #
 # `client_id` as a bare word is the field NAME, and this project has eight scripts
@@ -219,21 +218,18 @@ CORPUS_CLIP = re.compile(
 # row that holds one, the same handling-versus-carrying line drawn for audio_codes.
 #
 # The speaker-id rule below is deliberately NOT narrowed to match. It is the one that
-# guards the de-identification this repository's history was rewritten twice to
-# achieve, and scripts/common/harvest_ear_labels.py trips it on the render levers `spk16`
+# guards the de-identification the lab's history was rewritten twice to achieve, and
+# a lab script that collects listening answers trips it on the render levers `spk16`
 # and `spk54` -- which sit beside `t0`, `t06`, `tsamp` and `wide` and are not people.
 # One cosmetic false positive is the cheaper mistake.
 #
 # A CC-0 client_id IS NOT A BLOCK, and this control used to say it was. That was a
 # third over-match, in the same family as the 40-hex and 64-hex ones above but
-# worse, because it contradicted the project's own recorded position rather than
-# merely being noisy. `operations/dataset-licensing-and-publication.md` places the
-# exposure in the VOICE -- "timbre *is* the identifier" -- and states the rule as
-# never distributing weights or rendered audio that reproduce a single donor, never
-# claiming a blended voice is anonymous. It does not say the pseudonym may not be
-# written down; it discusses "real client_id values" in its own prose, and
-# `benchmarks/audition/cvaud1.key.json` has carried them since the initial commit
-# as the record of which contributor each audition trial heard.
+# worse, because it contradicted the project's own position rather than merely being
+# noisy. That position places the exposure in the VOICE -- the timbre is what
+# identifies a person -- and does not say the pseudonym may not be written down: the
+# lab's audition keys have carried them since its first commit, as the record of which
+# contributor each trial heard.
 #
 # So the id is now REVIEW, not BLOCK. What stays blocking is a contributor's REAL
 # NAME, which is the thing CC-0 genuinely does not cover and which no amount of
@@ -245,33 +241,29 @@ CONTRIBUTOR = re.compile(
 # regex would weaken it against identifiers nobody has seen yet, while an enumerated
 # list can only ever be wrong about the three things on it.
 #
-# WHY IT WAS NEEDED. CONTRIBUTOR-IDS fires on 12 of 853 tracked files. Ten of them are
-# EXP-039/EXP-041 material -- benchmarks/BENCHMARKS.jsonl, benchmarks/EXPERIMENTS.jsonl
-# and eight files under benchmarks/exp041/ -- and every hit in them is `spk343` or
-# `spk777`, 278 and 281 occurrences. A reviewer facing twelve undeclared files where
-# ten are the same two words in the same experiment stops reading the list, and a list
-# nobody reads is the same as no list.
+# WHY IT WAS NEEDED. In the lab CONTRIBUTOR-IDS fired on 12 of 853 tracked files. Ten
+# of them were the records of one comparison of data sizes, and every hit in them was
+# `spk343` or `spk777`, 278 and 281 occurrences. A reviewer facing twelve undeclared
+# files where ten are the same two words from the same comparison stops reading the
+# list, and a list nobody reads is the same as no list.
 #
-# VERIFIED, NOT ASSUMED. BENCHMARKS.jsonl's registered spec for BM-041-343V777 defines
-# the arms in its own words: `"spk343": "exp041-spk343: cc0_voice6, 343 clips, 0.54 h"`
-# and `"spk777": "exp041-spk777: cc0_voice6_v22, 777 clips, 1.19 h, the SAME
-# contributor"`. EXPERIMENTS.jsonl's EXP-039 adds `"spk2457": "The frankenspeaker ...
-# 2,457 distinct clips"`. The digits are a CLIP COUNT and the rungs of a data-size
-# ladder; the contributor is `cc0_voice6`, which the spec names separately and which
-# these three arms SHARE. Two of the three are the same person, so the token cannot be
-# a speaker identifier -- it is what distinguishes two datasets cut from one donor.
+# VERIFIED, NOT ASSUMED. That comparison's own specification defines the arms: `spk343`
+# is 343 clips, 0.54 h; `spk777` is 777 clips, 1.19 h, of the SAME contributor; and
+# `spk2457` is 2,457 distinct clips from many. The digits are a CLIP COUNT and the
+# rungs of a data-size ladder. Two of the three are the same person, so the token
+# cannot be a speaker identifier -- it is what distinguishes two datasets cut from one
+# donor.
 #
-# This project's actual identifiers for real people are the 128-hex Common Voice
-# client_id (PSEUDONYM, below) and a donor label such as `cc0_voice6`. `spkNNN` is not
-# the form it uses for a person anywhere in the tree.
+# The project's actual identifiers for real people are the 128-hex Common Voice
+# client_id (PSEUDONYM, below) and a donor label. `spkNNN` is not the form it uses for
+# a person anywhere in the lab.
 #
 # WHAT IT COSTS: if a contributor were ever assigned the literal id `spk343`, `spk777`
 # or `spk2457`, this gate would not see it. That is three specific strings, chosen
 # because their digits are recorded clip counts, against ten files of noise removed.
 #
-# WHAT IS DELIBERATELY *NOT* CARVED OUT: `spk16` and `spk54` in
-# scripts/common/harvest_ear_labels.py, which are render levers sitting beside `t0`,
-# `t06`, `tsamp` and `wide`. They stay a reported false positive because the file's own
+# WHAT IS DELIBERATELY *NOT* CARVED OUT: `spk16` and `spk54`, the render levers sitting
+# beside `t0`, `t06`, `tsamp` and `wide`. They stay a reported false positive because the file's own
 # self-test requires `{"spk_id": {"spk16": 3000}}` to BLOCK -- the same token in a
 # speaker slot IS a speaker id, and excusing the word would break the case that proves
 # the rule still works. One cosmetic false positive is still the cheaper mistake; ten
@@ -289,7 +281,9 @@ DONOR_NAME = re.compile(
     r'|"real_name"\s*:\s*"[^"]{2,}"', re.I)
 # A real person's home directory, and therefore a username.
 HOMEDIR = re.compile(r"/home/([A-Za-z0-9_.-]+)/|/Users/([A-Za-z0-9_.-]+)/")
-CHECKOUT = re.compile(r"qwen3-tts-hk-cantonese-finetune|qwen3-tts-cantonese-lab")
+# The names of the lab's private checkouts. Split, so that this file does not itself
+# spell one out.
+CHECKOUT = re.compile(r"qwen3-tts-(?:hk-cantonese-finetune|cantonese-lab)")
 
 
 def classify(raw: str) -> list[tuple[str, str, str]]:
@@ -378,6 +372,10 @@ _LOCI_48 = "[" + ", ".join(f"[{i}, {(i * 7) % 97}]" for i in range(24)) + "]"
 # A 300-float latency array -- past the threshold in token count, and not integers.
 _FLOATS_300 = "[" + ", ".join(f"{7.0 + i / 1000:.6f}" for i in range(300)) + "]"
 
+# Joined here for the same reason: written whole, they would trip the rule they test.
+_CHECKOUTS = ["-".join(("qwen3-tts", tail)) for tail in ("hk-cantonese-finetune",
+                                                         "cantonese-lab")]
+
 SELF_TEST = [
     ("a prepared manifest -- the thing that actually leaked",
      '{"audio": "./audio/40.wav", "text": "你好", "audio_codes": [1,2,3]}',
@@ -389,7 +387,10 @@ SELF_TEST = [
      '{"stage": "render", "run_dir": "/home/analyst/longtopk"}',
      {"USERNAME"}),
     ("a stage log naming a checkout",
-     '{"stage": "x", "note": "/mnt/d/work/qwen3-tts-hk-cantonese-finetune/scripts/a.py"}',
+     '{"stage": "x", "note": "/mnt/d/work/' + _CHECKOUTS[0] + '/scripts/a.py"}',
+     {"CHECKOUT-PATH"}),
+    ("the same, naming the other one",
+     '{"stage": "x", "note": "/mnt/d/work/' + _CHECKOUTS[1] + '/scripts/a.py"}',
      {"CHECKOUT-PATH"}),
     ("a model revision hash, which is not a person",
      '{"model": "snapshots/0c0e3051f131929182e2c023b9537f8b1c68adfe"}',
@@ -421,7 +422,7 @@ SELF_TEST = [
     ("a script reading the client_id column, which carries no contributor",
      'speakers = {r.get("client_id") for r in rows if r.get("client_id")}',
      set()),
-    ("an audition row holding one, which has shipped here since the first commit",
+    ("an audition row holding one, which is a pseudonym and for a person to review",
      '{"trial": 1, "client_id": "' + "a" * 128 + '"}',
      {"CONTRIBUTOR-PSEUDONYM"}),
     ("the same row with a real name beside it, which CC-0 does not reach",
@@ -469,9 +470,9 @@ SELF_TEST = [
      set()),
 
     # --- CONTRIBUTOR-IDS: the arm-name carve-out, both directions ----------------
-    ("an EXP-041 arm name, whose digits are the clip count its own spec records",
-     '{"arms": {"spk343": "cc0_voice6, 343 clips, 0.54 h", '
-     '"spk777": "cc0_voice6_v22, 777 clips, 1.19 h, the SAME contributor"}}',
+    ("a training arm's name, whose digits are the clip count its own spec records",
+     '{"arms": {"spk343": "one contributor, 343 clips, 0.54 h", '
+     '"spk777": "777 clips, 1.19 h, the SAME contributor"}}',
      set()),
     ("the frankenspeaker rung, same reason",
      '{"arm": "spk2457", "clips": 2457}',
@@ -511,7 +512,7 @@ def main() -> int:
                 print(f"        got      {sorted(got) or '(clean)'}")
         # A control nobody has watched fail is not a control. Both new rules are
         # asserted in both directions, so deleting either -- or widening it until it
-        # refuses everything -- fails here rather than in the GCS pull.
+        # refuses everything -- fails here rather than on a real file.
         for code in ("NUMERIC-PAYLOAD", "CONTRIBUTOR-IDS"):
             red = sum(1 for _, _, w in SELF_TEST if code in w)
             green = sum(1 for _, _, w in SELF_TEST if code not in w)

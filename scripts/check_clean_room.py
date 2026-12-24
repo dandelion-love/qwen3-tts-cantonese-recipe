@@ -5,9 +5,9 @@ WHY AN EXTENSION GUARD CANNOT EXPRESS THIS HAZARD. `.gitignore` blocks `*.flac`,
 `*.wav`, `*.mp3`, `*.jsonl`, `*.parquet` and ~31 literal `Dataset-Cantonese-Training`
 paths. It does not block `.html`, `.md`, `.json`, `.csv` or `.tsv`. A listening page is
 `.html` with every clip inlined as base64 by `audio_uri.flac_data_uri()` -- so **this
-project's own publishing format sits in the gap its own guard does not cover.** The
-`benchmarks/**/*.html` rule catches it under `benchmarks/`, and only there: a page
-landing in `listen/`, `transfer/` or the repository root is carried by nothing.
+project's own publishing format sits in the gap its own guard does not cover.** A rule
+for one folder's pages catches them there, and only there: a page landing in any other
+folder or the repository root is carried by nothing.
 
 The extension is the attacker's free variable. The audio is not. So the rule is a
 content rule: it decodes what a file actually carries and refuses on the payload.
@@ -29,13 +29,13 @@ WHAT IT REFUSES, and why each rule exists rather than being an obvious idea:
 
 ...and then it delegates. Corpus transcripts, clip filenames, `audio_codes` payloads,
 donor names and speaker identifiers are already classified by
-`scripts/common/check_publishable.py`, whose fifteen regexes carry a written history of
+`scripts/check_publishable.py`, whose fifteen regexes carry a written history of
 the false positives that shaped each one -- 40-hex model revisions, sha256 digests,
 pathlib-joined clip paths, the eight scripts that merely READ `client_id`. That is one
 fact with one home. **This file imports it and never restates it.** Its BLOCK rows
 refuse here; its REVIEW and FIX rows are printed and do not refuse, because CJK prose
-about Cantonese is not a Cantonese transcript and `corpus/public-domain/` is 57 tracked
-files of deliberately-published public-domain text.
+about Cantonese is not a Cantonese transcript, and neither is published public-domain
+text.
 
 ...and those delegated refusals then meet A DECLARED SELF-REFERENCE CARVE-OUT, because
 A GUARD THAT IMPLEMENTS THE `audio_codes` PROHIBITION NECESSARILY NAMES `audio_codes`.
@@ -93,19 +93,18 @@ import check_publishable  # noqa: E402  the corpus/transcript/identifier rules l
 # THE PAYLOAD REQUIREMENT IS NOT COSMETIC -- it is the handling-versus-carrying line
 # that check_publishable.py already had to draw for `audio_codes`, and the first draft
 # of this file got it wrong in the other direction. Matching the bare label refused
-# `scripts/common/audio_uri.py`, whose entire job is to keep this project's audio
+# `src/audio_uri.py`, whose entire job is to keep this project's audio
 # format consistent and which contains the literal
 #
 #     return "data:audio/flac;base64," + base64.b64encode(raw).decode("ascii")
 #
-# ...plus `make_listen_test.py`, `inline_page_audio.py`, `make_compare_page.py` and
-# every other page builder in the tree. A gate that refuses the fourteen scripts whose
-# purpose is producing the pages gets switched off in a week, and then it guards
-# nothing. The self-test case for this is deliberately asserted GREEN.
+# ...plus every other page builder in the lab's tree. A gate that refuses the fourteen
+# scripts whose purpose is producing the pages gets switched off in a week, and then it
+# guards nothing. The self-test case for this is deliberately asserted GREEN.
 #
 # 128 is the separator. No builder in this tree writes 128 consecutive literal base64
 # characters; a real inlined clip runs to hundreds of thousands. Verified by running
-# --tracked over all 835 tracked files at c677ca7: zero refusals.
+# --tracked over all 835 of the lab's tracked files: zero refusals.
 AUDIO_DATA_URI = re.compile(
     r"data:\s*(?:audio|video)/[\w.+-]+\s*;\s*base64\s*,\s*[A-Za-z0-9+/]{128,}", re.I)
 # An audio MIME label with no payload behind it. Reported as REVIEW, never refused:
@@ -118,9 +117,9 @@ AUDIO_URI_LABEL = re.compile(
 B64_RUN = re.compile(r"[A-Za-z0-9+/]{256,}={0,2}")
 
 # OPAQUE-BLOB threshold, MEASURED not guessed. The longest base64-alphabet run in any
-# tracked file at c677ca7 is 128 characters (a Common Voice client_id; sha256 digests
-# are 64). The largest tracked file is corpus/public-domain/三俠五義.prose.json at
-# 3.19 MB of CJK prose, which contains no base64 run at all. 65536 leaves three orders
+# of the lab's tracked files was 128 characters (a Common Voice client_id; sha256
+# digests are 64). The largest of them, a public-domain novel at 3.19 MB of CJK prose,
+# contains no base64 run at all. 65536 leaves three orders
 # of magnitude of headroom over the real tree while still catching a single inlined
 # 48 KB clip -- about one second of 16 kHz FLAC, far shorter than any listening-page
 # segment this project renders.
@@ -228,9 +227,9 @@ def classify_bytes(head: bytes) -> list[tuple[str, str, str]]:
 # WHY IT EXISTS. The `--delegated refuse` count over the tracked tree used to be
 # reported as a single number that "is expected to fall, never rise. It rising means
 # new source named the hazard." **That rule cannot be satisfied by correct work, and
-# it was demonstrated rather than argued.** Four of the 26 files in that baseline are
-# `check_clean_room.py`, `check_publishable.py`, `check_bootstrap.py` and
-# `assert_dataset.py`, every one of them there because A GUARD THAT IMPLEMENTS THE
+# it was demonstrated rather than argued.** Four of the 26 files in the lab's baseline
+# were guards, `check_clean_room.py` and `check_publishable.py` among them, every one of
+# them there because A GUARD THAT IMPLEMENTS THE
 # `audio_codes` PROHIBITION CARRIES A SYNTHETIC FIXTURE SHAPED LIKE A PAYLOAD.
 #
 #   CORRECTED 2026-09-14. This read "...NECESSARILY NAMES `audio_codes`", which is
@@ -245,14 +244,13 @@ def classify_bytes(head: bytes) -> list[tuple[str, str, str]]:
 #   apart is a three-integer fixture from a ten-thousand-integer payload, and both are
 #   genuine matches.
 #
-# When TASK-LAB-05 added a
-# byte-identity check to `freeze_manifest.py` with the synthetic fixture
+# When another script gained a byte-identity check with the synthetic fixture
 # `{"id": "synthetic-0001", "text": "AAAA", "audio_codes": [1, 2, 3]}`, the count rose
 # to 27 and read as a breach. It was not one. The counter could not tell a leak from a
 # new guard, so it fired on exactly the work the repository wants.
 #
 # WHY A DECLARED LIST AND NOT A PATTERN. The obvious repair -- "skip files that look
-# like guards", "skip `scripts/common/check_*.py`", "skip a hit inside a string
+# like guards", "skip `check_*.py`", "skip a hit inside a string
 # literal" -- is a NEW AND SILENT WAY TO LET REAL CONTENT THROUGH. A heuristic decides
 # at scan time, invisibly, and nobody can enumerate what it currently excuses. This
 # list can be read. Every row says which file, which code, WHAT was reviewed, and WHY.
@@ -442,10 +440,9 @@ def _carved_out(carve_key: str | None, code: str, raw: str) -> tuple[bool, str]:
 
     1. `carve_key` is set only for THIS REPOSITORY'S OWN tracked or staged files --
        main() passes None for `--paths`. The list says "this repository's file
-       legitimately names the hazard", and a file ARRIVING from the bucket that
-       merely shares a name is not that file. The enforced call site
-       (`gcs-sync.yml`, `--paths "$STAGING"`) therefore cannot reach this carve-out
-       at all, whatever the bucket names its contents.
+       legitimately names the hazard", and a file ARRIVING from outside that merely
+       shares a name is not that file. `--paths`, the check for arriving files,
+       therefore cannot reach this carve-out at all, whatever they are called.
     2. A row exists for exactly this (path, code). A row for AUDIO-CODES excuses
        nothing about CORPUS-CLIPS in the same file.
     3. The evidence found now equals the evidence reviewed then. This is what makes
@@ -499,7 +496,7 @@ def classify_text(raw: str, arriving: bool = True,
     """Rules that read decoded text. [(severity, code, detail)].
 
     `arriving` says whether this content is entering the repository from outside it
-    (a GCS pull, an untrusted drop) rather than already being part of it. It changes
+    (a download, an untrusted drop) rather than already being part of it. It changes
     only the severity of the DELEGATED check_publishable rules -- see the note at the
     delegation below. The three rules this file owns refuse either way.
 
@@ -519,8 +516,8 @@ def classify_text(raw: str, arriving: bool = True,
     elif AUDIO_URI_LABEL.search(raw):
         out.append(("REVIEW", "AUDIO-URI-BUILDER",
                     "an audio data: URI prefix with no payload behind it. This is what "
-                    "a page BUILDER looks like -- audio_uri.py, make_listen_test.py, "
-                    "inline_page_audio.py all carry the literal string and no audio. "
+                    "a page BUILDER looks like -- audio_uri.py carries the literal "
+                    "string and no audio. "
                     "Not refused; a human confirms it is the builder and not a "
                     "truncated page."))
 
@@ -560,24 +557,23 @@ def classify_text(raw: str, arriving: bool = True,
     #
     # ITS BLOCK ROWS ARE DOWNGRADED TO `NOTE` UNLESS THE CONTENT IS ARRIVING FROM
     # OUTSIDE THE REPOSITORY, and that is a measurement, not a preference. Run
-    # tree-wide over all 835 tracked files at c677ca7, its BLOCK rules fire on **24 of
+    # tree-wide over all 835 of the lab's tracked files, its BLOCK rules fire on **24 of
     # them** -- 12 CONTRIBUTOR-IDS, 11 CORPUS-CLIPS, 3 AUDIO-CODES, 2 DONOR-NAME --
     # including on `check_publishable.py` itself, which trips all four on its own
-    # self-test fixtures, and on `assert_dataset.py`, `check_bootstrap.py`,
-    # `harvest_ear_labels.py` and eight documents whose subject IS the hazard.
+    # self-test fixtures, on three other scripts, and on eight documents whose subject
+    # IS the hazard.
     # (26 of 853 by the time the carve-out above was written; the shape held.)
     #
     # None of the 24 carries corpus audio. Every one of them NAMES the hazard, which
     # is what a guard, a test fixture and a policy document all look like. The rules
-    # were calibrated for one question -- "may this DATA FILE be published", run as
-    # `--path benchmarks/QUEUE.jsonl` -- and that calibration does not transfer to
-    # source and prose. The concept doc says as much in passing: "One cosmetic false
-    # positive is the cheaper mistake." Cheap for a one-file manual run; fatal for a
+    # were calibrated for one question -- "may this DATA FILE be published", run with
+    # `--path` on one log -- and that calibration does not transfer to source and
+    # prose. One cosmetic false positive is the cheaper mistake there. Cheap for a one-file manual run; fatal for a
     # gate on every commit, because a gate with a 3% false-refusal rate on the
     # repository's own source gets switched off, and then it guards nothing.
     #
-    # So they refuse where their calibration holds -- bucket content arriving by
-    # rsync, which is data and never this repository's source -- and they report
+    # So they refuse where their calibration holds -- content arriving from
+    # outside, which is data and never this repository's source -- and they report
     # everywhere else. The count is printed either way, so drift is visible.
     for sev, code, detail in check_publishable.classify(raw):
         if sev != "BLOCK":
@@ -599,9 +595,8 @@ def classify_text(raw: str, arriving: bool = True,
 
 
 # Severities that refuse. REVIEW, FIX and NOTE are printed and do not refuse: CJK prose
-# about Cantonese is not a transcript, `corpus/public-domain/` is 57 files of
-# deliberately-published text, and a username in a path is hygiene, not a licence
-# breach.
+# about Cantonese is not a transcript, published public-domain text is not one either,
+# and a username in a path is hygiene, not a licence breach.
 REFUSING = {"BLOCK"}
 
 READ_CAP = 24 * 1024 * 1024   # a listening page runs to tens of MB; read enough of it
@@ -636,14 +631,14 @@ def _classify_nul_stripped(blob: bytes, already: list[tuple[str, str, str]],
     and the base64 run arrives as several hundred one-character runs. Neither
     AUDIO_DATA_URI nor B64_RUN matches. MEASURED: a UTF-16LE note carrying the same
     inlined FLAC payload that is refused under UTF-8 passed the gate with exit 0.
-    That is a live evasion on the ENFORCED path -- `gcs-sync.yml` pulls whatever the
-    bucket holds, and nothing there guarantees UTF-8.
+    That is a live evasion on `--paths`: a file from outside may hold anything, and
+    nothing guarantees UTF-8.
 
     WHY STRIPPING NULs RATHER THAN DETECTING AN ENCODING. Every payload these rules
     look for -- a `data:` URI, a base64 run, a container signature inside base64 --
     is entirely ASCII. Deleting NUL bytes turns UTF-16LE *and* UTF-16BE ASCII-range
     text into exactly that ASCII, with no BOM sniff, no chardet, and no guess that
-    can be wrong. UTF-8 text contains no NUL at all, so for 833 of this repository's
+    can be wrong. UTF-8 text contains no NUL at all, so for 833 of the lab's
     837 tracked files this function returns immediately without decoding anything.
 
     WHY IT CANNOT CRY WOLF. Only files containing a NUL are re-scanned: four tracked
@@ -695,7 +690,7 @@ def _git(*args: str) -> list[str]:
 
     The lesson is not about filenames. It is that a security check reading a stream
     shaped for humans inherits every escaping rule that stream has, and each one is an
-    evasion. The same class was reported independently on the dispatch pillar the same
+    evasion. The same class was reported independently in another guard the same
     day, where five variants -- staged rename, embedded space, non-ASCII, symlinked
     directory, case -- each walked past a guard parsing `git status --porcelain`.
     """
@@ -768,9 +763,8 @@ SELF_TEST: list[tuple[str, str, set[str]]] = [
      {"INLINE-AUDIO"}),
     # This case was written the other way round first, asserting that a bare audio
     # MIME label is refused. It is the case that caught the defect: run as a BLOCK it
-    # refused scripts/common/audio_uri.py -- the one file whose job is keeping this
-    # project's audio format consistent -- plus make_listen_test.py,
-    # inline_page_audio.py and every other page builder. Kept, inverted, with the
+    # refused src/audio_uri.py -- the one file whose job is keeping this
+    # project's audio format consistent -- plus every other page builder. Kept, inverted, with the
     # reason attached, because the failure it prevents is the gate being switched off.
     ("an audio MIME label with no payload: the BUILDER's shape, reported not refused",
      'src="data:audio/flac;base64,AAAA"',
@@ -802,7 +796,7 @@ SELF_TEST: list[tuple[str, str, set[str]]] = [
     ("a 128-hex Common Voice pseudonym: CC-0 and reviewable, never refused",
      '{"client_id": "' + "a" * 128 + '"}',
      {"CONTRIBUTOR-PSEUDONYM"}),
-    ("public-domain CJK prose, 57 files of which are deliberately tracked",
+    ("public-domain CJK prose, which may be published",
      '{"line": "三俠五義 卷一"}',
      {"CJK"}),
     ("a long base64-alphabet run that decodes to text, e.g. an embedded certificate "
@@ -895,7 +889,7 @@ def make_fixture(dest: Path) -> Path:
 # that does not exist, a marker constant, and an invented clip number. 8431 indexes
 # nothing -- the corpus is not in this repository, and the path is here to prove that
 # a clip path NOT on the list refuses even inside a file that is.
-_FAKE_GUARD = "scripts/common/a_guard_that_does_not_exist.py"
+_FAKE_GUARD = "scripts/a_guard_that_does_not_exist.py"
 _SYN_GUARD_SRC = (
     'RESEARCH_MARKERS = ("Dataset-Cantonese-Training/audio/",)\n'
     'FIXTURE = {"id": "synthetic-0001", "text": "AAAA", "audio_codes": [1, 2, 3]}\n')
@@ -957,8 +951,8 @@ def _self_test_carve_out() -> int:
              "REFUSES -- 2000 codes is not the three that were reviewed",
              sev(_SYN_GUARD_BIG_CODES, "AUDIO-CODES", _FAKE_GUARD), {"BLOCK"}),
             # RED: arriving content wearing a declared file's name.
-            ("ARRIVING CONTENT IS NEVER EXCUSED, whatever the bucket called it: the "
-             "enforced --paths call site passes no carve key",
+            ("ARRIVING CONTENT IS NEVER EXCUSED, whatever it is called: --paths "
+             "passes no carve key",
              sev(_SYN_GUARD_SRC, "AUDIO-CODES", None), {"BLOCK"}),
             # RED: a row is per-code.
             ("a row for one code excuses nothing about another code in the same "
@@ -1149,7 +1143,7 @@ def main() -> int:
         description="Content-based clean-room gate. Refuses inlined audio and "
                     "corpus-derived material regardless of file extension.")
     ap.add_argument("--paths", nargs="+", default=[],
-                    help="files or directories to scan (the GCS-pull call site)")
+                    help="files or directories to scan (files arriving from outside)")
     ap.add_argument("--staged", action="store_true",
                     help="scan the git index (pre-commit and CI)")
     ap.add_argument("--tracked", action="store_true",
@@ -1194,7 +1188,7 @@ def main() -> int:
     files = collect(args)
     # The carve-out keys on THIS repository's own files, so it is offered only on the
     # collectors that enumerate them. `--paths` is the arriving-content call site and
-    # gets None: a file that rsyncs out of the bucket under the name
+    # gets None: a file that arrives from outside under the name
     # `scripts/check_clean_room.py` is not this file and is not excused.
     own = bool(args.tracked or args.staged)
     refused: list[tuple[Path, list[tuple[str, str, str]]]] = []
