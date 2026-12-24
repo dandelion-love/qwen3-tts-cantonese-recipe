@@ -124,6 +124,36 @@ class ApplyAdapterTests(unittest.TestCase):
     def check(self, d: Path) -> tuple[int, str]:
         return self.run_script("--check-voice-only", d)
 
+    def test_a_package_whose_config_names_no_voice(self):
+        """An empty or null voice list says as little as a missing one, and the answer is about the config, not the rows."""
+        voice = self.build("voice", "--voice-only")
+        f = self.pkg / "adapter_config.json"
+        cfg = json.loads(f.read_text(encoding="utf-8"))
+        for how, speakers in (("missing", ...), ("empty", {}), ("null", None)):
+            cfg["_target_config"].pop("talker_config.spk_id", None)
+            if speakers is not ...:
+                cfg["_target_config"]["talker_config.spk_id"] = speakers
+            f.write_text(json.dumps(cfg), encoding="utf-8")
+            with self.subTest(how, build="voice only"):
+                rc, said = self.run_script("--out", self.dir / "x", "--voice-only")
+                self.assertEqual((rc, said.strip()), (1, aa.NO_TARGET))
+            with self.subTest(how, build="checked later"):
+                rc, said = self.check(voice)
+                self.assertEqual(rc, 1, said)
+                self.assertIn(aa.NO_TARGET, said)
+                self.assertNotIn("carries no voice rows", said)
+            with self.subTest(how, build="normal"):
+                rc, said = self.run_script("--out", self.dir / "x")
+                self.assertEqual(rc, 1, said)
+                self.assertIn("row 5 is carried and no voice or language name points at it", said)
+            with self.subTest(how, build="normal, without the rows"):
+                rows = (self.pkg / "extra_tensors.safetensors").read_bytes()
+                (self.pkg / "extra_tensors.safetensors").unlink()
+                rc, said = self.run_script("--out", self.dir / "x")
+                self.assertEqual((rc, said.strip()), (1, aa.NO_TARGET))
+                (self.pkg / "extra_tensors.safetensors").write_bytes(rows)
+            self.assertFalse((self.dir / "x").exists())
+
     def test_check_passes_a_voice_only_build_and_writes_nothing(self):
         out = self.build("voice", "--voice-only")
         before = {p: p.stat().st_mtime_ns for p in self.dir.rglob("*")}

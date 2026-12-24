@@ -3,7 +3,9 @@ input is refused by name, and verify names the first stage that differs. No GPU,
 
     python src/test_profiles.py
 """
+import contextlib
 import hashlib
+import io
 import json
 import os
 import re
@@ -12,6 +14,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 RECIPE = ROOT / "recipe.py"
@@ -58,8 +61,10 @@ class Profiles(unittest.TestCase):
                 r = run("run", "--profile", name, "--dry-run")
                 self.assertEqual(r.returncode, 0, r.stderr[-2000:])
                 stages = re.findall(r"^=== (\S+)", r.stdout, re.M)
-                self.assertEqual(tuple(stages), recipe.RUN_ORDER)
-                self.assertIn("trainer/sft_12hz_lora_mlflow.py".replace("/", os.sep), r.stdout)
+                own = CONFIG["profile"][name].get("run")
+                self.assertEqual(tuple(stages), tuple(own or recipe.RUN_ORDER))
+                trainer = "train_language_rows.py" if own else "sft_12hz_lora_mlflow.py"
+                self.assertIn(f"trainer/{trainer}".replace("/", os.sep), r.stdout)
                 self.assertIn("cp_requant.py", r.stdout)
 
     def test_a_profile_overrides_only_what_it_names(self):
@@ -233,6 +238,24 @@ class Verify(unittest.TestCase):
         self.assertIn("first stage that differs from the release build: train-spk", r.stdout)
         rec = json.loads((self.work / "records" / "verify.json").read_text(encoding="utf-8"))
         self.assertEqual(rec["first_differing_stage"], "train-spk")
+
+    def test_a_repeated_run_checks_again(self):
+        """A run that ended at verify and is given again: verify is not a finished stage, whatever its record says."""
+        def again(cfg):
+            r = recipe.Recipe(cfg, dry=False, profile="t")
+            r.paths["work"] = str(self.work)
+            r.prof["run"] = ["bake", "verify"]
+            with contextlib.redirect_stdout(io.StringIO()), mock.patch.object(recipe, "check_pins", lambda r: []), \
+                 mock.patch.dict(os.environ, {"QWEN_TTS_GGUF_CACHE": str(self.cache)}):
+                recipe.run_all(r)
+        good, bad = {"talker-q8_0.gguf": "11", "talker-q4_0.gguf": "22"}, {"talker-q8_0.gguf": "11", "talker-q4_0.gguf": "99"}
+        for _ in range(2):
+            with self.assertRaisesRegex(SystemExit, "run stopped at verify: verify: the build does not match"):
+                again(self.config(bad, {}))
+        for _ in range(2):
+            again(self.config(good, {}))
+        with self.assertRaisesRegex(SystemExit, "run stopped at verify"):
+            again(self.config(bad, {}))
 
     def test_stage_digest_changes_with_the_output(self):
         a = recipe.stage_digest("bake", {"weights_sha256": {"m": "1"}})
