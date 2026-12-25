@@ -207,7 +207,7 @@ function grid(){
   for(let i=0;i<N;i++){ const s=document.createElement('span');
     if(complete(i)) s.dataset.v=V[i]; else if(touched(i)) s.classList.add('part');
     if(i===tr) s.classList.add('cur');__MKGRID__
-    s.title=__UNIT__+" "+(i+1); s.onclick=()=>show(i,true); g.appendChild(s); }
+    s.title=__UNIT__+" "+(i+1); s.onclick=()=>show(i); g.appendChild(s); }
 }
 function lit(){ document.querySelectorAll('.slot').forEach((el,k)=>el.classList.toggle('playing',k===playing)); }
 function stopAll(){ clearTimeout(seqT); seqT=null; auds.forEach(a=>{ a.onended=null; a.pause(); }); playing=-1; lit(); }
@@ -219,7 +219,7 @@ function playSlot(k, then){
   if(a.readyState>=1) go(); else a.addEventListener('loadedmetadata',go,{once:true});
 }
 function playFrom(k){ if(k<auds.length) playSlot(k,()=>playFrom(k+1)); }
-function show(t, autoplay){
+function show(t){                // never plays: the listener starts a card, so its beginning cannot be missed
   stopAll(); tr=t; focus=0;
   document.getElementById('n').textContent=(t+1)+" of "+N;
   const box=document.getElementById('slots'); box.innerHTML=""; auds.length=0; cvs.length=0;
@@ -238,7 +238,6 @@ function show(t, autoplay){
   lightButtons();
   document.getElementById('done').textContent="";
   grid();
-  if(autoplay) playFrom(0);
 }
 function lightButtons(){
   document.querySelectorAll('button.v[data-v]').forEach(b=>b.classList.toggle('on',
@@ -257,9 +256,9 @@ function judge(g, v){
   emit();
   if(!complete(tr)){ lightButtons(); grid(); return; }
   const j=nextUnjudged(tr);
-  if(j<0){ show(tr,false); document.getElementById('done').textContent=
+  if(j<0){ show(tr); document.getElementById('done').textContent=
     "Every "+__UNIT__.toLowerCase()+" has an answer. Copy the code below and send it."; return; }
-  show(j,true);
+  show(j);
 }
 __COPY__
 __DRAW__
@@ -294,12 +293,12 @@ document.addEventListener('keydown', e=>{
   else if(k.length===1 && SLOTK[k.toLowerCase()]!==undefined){ e.preventDefault(); playSlot(SLOTK[k.toLowerCase()]); }
   else if(k==="ArrowDown"){ e.preventDefault(); playSlot(Math.min(auds.length-1,(playing<0?focus:playing)+1)); }
   else if(k==="ArrowUp"){ e.preventDefault(); playSlot(Math.max(0,(playing<0?focus:playing)-1)); }
-  else if(k==="ArrowRight"){ e.preventDefault(); show(Math.min(N-1,tr+1),true); }
-  else if(k==="ArrowLeft"){ e.preventDefault(); show(Math.max(0,tr-1),true); }
+  else if(k==="ArrowRight"){ e.preventDefault(); show(Math.min(N-1,tr+1)); }
+  else if(k==="ArrowLeft"){ e.preventDefault(); show(Math.max(0,tr-1)); }
 });
 document.querySelectorAll('button.v[data-v]').forEach(b=>b.onclick=()=>judge(b.dataset.g||"",b.dataset.v));
 restore(); emit();
-show(Math.max(0,nextUnjudged(N-1)),false);
+show(Math.max(0,nextUnjudged(N-1)));
 setViz(VIS); document.getElementById('vzl').classList.toggle('on',!!LAY); loop();
 """
 
@@ -803,6 +802,8 @@ def parse_code(code: str, key: dict) -> dict:
                 continue
             sides = g["sides"][c]
             row["sides" + sfx] = sides
+            if t.get("kind") == "same":         # one clip on every side: no arm can win this card
+                continue
             if t.get("kind") == "control":
                 hit = [t["planted_on"]] if g.get("control_hit", "planted") == "planted" else \
                     [s for s in ("A", "B") if s != t["planted_on"]]
@@ -811,14 +812,19 @@ def parse_code(code: str, key: dict) -> dict:
                 row["arms" + sfx] = sorted(t[s] for s in sides)
         if noting:
             row["note"] = notes.get(str(i))
+        if t.get("kind") == "same":
+            given = set((rates[i] if rating else {}).values())
+            row["called_different"] = len(given) > 1 or any(row.get("sides" + (f"_{g['name']}" if g["name"] else "")) for g in groups)
         if rating:
             row["ratings"] = rates[i]
-            row["ratings_by_arm"] = {t[sd]: rates[i].get(sd) for sd in "ABC" if sd in t}
+            row["ratings_by_arm"] = {} if t.get("kind") == "same" else {t[sd]: rates[i].get(sd) for sd in "ABC" if sd in t}
         if marking:
             mk = marks[i]
             row["marks"] = mk
             row["cjk_len"] = trial_cjk_len(t, i)
-            if "A" in t and "B" in t:
+            if t.get("kind") == "same":
+                row["marks_by_arm"] = {}
+            elif "A" in t and "B" in t:
                 by = {}
                 for side in ("A", "B") + (("C",) if "C" in t else ()):
                     by.setdefault(t[side], []).extend(mk.get(side, []))
@@ -831,7 +837,10 @@ def parse_code(code: str, key: dict) -> dict:
                 cs = cjk_chars(t["text"])
                 row["marked_chars"] = {side: [cs[j] for j in mk.get(side, [])] for side in ("A", "B") + (("C",) if "C" in t else ())}
         rows.append(row)
+    same = [t for t in trials if t.get("kind") == "same"]
     complete = sum(all(r.get("answer" + (f"_{g['name']}" if g["name"] else "")) for g in groups) for r in rows)
     return {"bm": key["bm"], "version": version, "answered": complete, "touched": len(rows), "trials": len(trials),
             "groups": [g["name"] for g in groups], "marks_offered": marking, "rows": rows,
-            **({"notes_offered": True, "note_all": notes.get("all")} if noting else {})}
+            **({"notes_offered": True, "note_all": notes.get("all")} if noting else {}),
+            **({"same_clip": {"cards": len(same), "answered": sum(r.get("answer") is not None for r in rows if r.get("kind") == "same"),
+                              "called_different": sum(r["called_different"] for r in rows if r.get("kind") == "same")}} if same else {})}

@@ -138,7 +138,7 @@ function grid(){
     if(V[i]) s.dataset.v=V[i];
     if(i===cur) s.classList.add('cur');
     if(faulted(i)) s.classList.add('m');
-    s.title="clip "+(i+1); s.onclick=()=>show(i,true); g.appendChild(s); }
+    s.title="clip "+(i+1); s.onclick=()=>show(i); g.appendChild(s); }
 }
 function play(){
   const go=()=>{ try{ au.currentTime=S[cur]; }catch(e){} const p=au.play(); if(p) p.catch(()=>{}); };
@@ -160,7 +160,7 @@ function mark(el,ci,ev){
   else{ delete M[i][ci]; if(!Object.keys(M[i]).length) delete M[i]; }
   emit(); grid();
 }
-function show(i, autoplay){
+function show(i){                // never plays: the listener starts a clip, so its beginning cannot be missed
   cur=i; const t=T[i], o=M[i]||{};
   document.getElementById('n').textContent=(i+1)+" of "+N;
   const tx=document.getElementById('txt'); tx.innerHTML="";
@@ -174,7 +174,6 @@ function show(i, autoplay){
   au.src=A[i];
   document.querySelectorAll('button.v[data-v]').forEach(b=>b.classList.toggle('on', V[i]===b.dataset.v));
   grid();
-  if(autoplay) play();
 }
 function nextUnjudged(i){
   for(let k=1;k<=N;k++){ const j=(i+k)%N; if(!V[j]) return j; }
@@ -183,9 +182,9 @@ function nextUnjudged(i){
 function judge(v){
   V[cur]=v; emit();
   const j=nextUnjudged(cur);
-  if(j<0){ show(cur,false); document.getElementById('done').textContent=
+  if(j<0){ show(cur); document.getElementById('done').textContent=
     "Every clip has a verdict. Copy the code below and send it."; au.pause(); return; }
-  show(j,true);
+  show(j);
 }
 function copyCode(btn){
   const ta=document.getElementById('code');
@@ -206,12 +205,12 @@ document.addEventListener('keydown', e=>{
   const map={"1":"c","2":"p","3":"t","4":"m","5":"u"};
   if(map[k]){ e.preventDefault(); judge(map[k]); }
   else if(k===" "||e.code==="Space"){ e.preventDefault(); play(); }
-  else if(k==="ArrowRight"){ e.preventDefault(); show(Math.min(N-1,cur+1),true); }
-  else if(k==="ArrowLeft"){ e.preventDefault(); show(Math.max(0,cur-1),true); }
+  else if(k==="ArrowRight"){ e.preventDefault(); show(Math.min(N-1,cur+1)); }
+  else if(k==="ArrowLeft"){ e.preventDefault(); show(Math.max(0,cur-1)); }
 });
 document.querySelectorAll('button.v[data-v]').forEach(b=>b.onclick=()=>judge(b.dataset.v));
 restore(); emit();
-show(Math.max(0,nextUnjudged(N-1)),false);
+show(Math.max(0,nextUnjudged(N-1)));
 """
 
 VIZ_HOP_S = 0.02

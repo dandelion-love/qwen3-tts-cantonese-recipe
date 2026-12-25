@@ -26,9 +26,17 @@ from it, and a `SHA256SUMS`, then `verify` compares them with the profile's reco
 after the last finished stage; a failing stage stops the run and names its log. The stages one by one, with their
 times, are in [docs/commands.md](docs/commands.md).
 
-`run` builds the files and does not test how they speak. First move the 4-bit file to a folder of its own ([how](docs/commands.md#one-command-run---profile)), because `render` accepts one model in a folder. Then run `render`, `gate`, `card` and `pages`. This
-profile trains on Cantonese alone, as v0.0.5 did, so the model most likely loses its Mandarin:
-[check that first](docs/what-went-wrong.md#mandarin-was-lost).
+`run` builds the files and does not test how they speak. Before you publish, ask what is missing:
+
+```bash
+python recipe.py ready --profile 1_7b              # a table of every file, voice and test, then what to do next
+```
+
+`ready` ends with an error while a test is missing, belongs to an older file, or rejects the build, and it prints the commands to
+run, in order. It also asks whether a person has listened. [How it decides](docs/release-gate.md#is-it-ready).
+
+This profile trains on Cantonese alone, as v0.0.5 did, so the model most likely loses its Mandarin. `ready` does not let that pass:
+[`recipe.py languages` checks it](docs/release-gate.md#every-language), with every other language that the file lists.
 
 ## Three ways in
 
@@ -48,7 +56,7 @@ profile trains on Cantonese alone, as v0.0.5 did, so the model most likely loses
 - [Rebuild v0.0.6](docs/rebuild-v0.0.6.md): v0.0.5 with a Mandarin row, step by step.
 - [Where the data starts](docs/data-provenance.md): the three sets, and what can and cannot be re-selected.
 - [Commands, in order](docs/commands.md): every stage, the model downloads, and what each stage records.
-- [The release gate](docs/release-gate.md): the tests a candidate must pass, in Cantonese only, and the owner's listen.
+- [The release gate](docs/release-gate.md): the tests that every file must pass, the owner's listen, and how `recipe.py ready` puts them together.
 - [Measuring](docs/measuring.md): scoring saved checkpoints, and the story render checks.
 - [Building on the 0.6B base](docs/building-on-0.6b.md): the 0.6B build, and full fine-tuning on a 12 GB card.
 - [Keeping the other languages](docs/other-languages.md): training each language under its own id, off by default.

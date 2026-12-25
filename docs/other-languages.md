@@ -1,5 +1,7 @@
 # Keeping the other languages
 
+`python recipe.py languages` [tells you which languages a build has kept](release-gate.md#every-language). This page is about keeping them.
+
 Off by default. v0.0.5 was trained without this and lost its Mandarin, most likely for that reason: it reads Mandarin sentences in Cantonese ([what went wrong](what-went-wrong.md#mandarin-was-lost)). A build that leaves it off trains the same way, so it most likely loses Mandarin too. That was not tested.
 
 The renderer names a language with one row of the codec table in the prompt. v0.0.5 was trained on Cantonese alone, every row on the prompt with no language, so nothing in training kept the other languages in place. With a `[train.languages]` table in `recipe.toml`, each training row's `language` field picks its prompt, and rows in other languages (`REPLAY_SET`: the trainer's row format plus `language`) are trained beside the Cantonese ones. `trainer/languages.py` says what each key of the plan does.
@@ -57,6 +59,7 @@ Before you start:
 
 4. **Each clip is one line** of `train.jsonl` or `dev.jsonl`: a JSON object with `text`, `language` (here `"cmn"`) and `audio_codes`, a list that has 16 codes for each frame of 0.08 s. `dev.jsonl` holds clips that never train, with other texts.
 5. **To hear MODEL2**, convert it with `python src/gguf_backend.py --convert MODEL2 --key NAME`, then ask for `cmn`: `python src/gguf_backend.py --key NAME --speaker hk_voice_343 --language cmn --text "今天天气很好。" --out hear.flac` ([Render languages](commands.md#render-languages)). If the renderer refuses the name, build it again with `bash scripts/build_gguf_runtime.sh`.
+6. **To test it** in every language against the base, set `BASE_VOICE_GGUF` to the file of point 2 and run `python recipe.py languages --files` with the converted file ([commands](commands.md#every-language-recipepy-languages)). The names in your plan have to be ones it knows (`src/language_text.py`), or stand under `[languages.meant]` in `recipe.toml`.
 
 What to know:
 

@@ -38,9 +38,12 @@ replay_set = "${REPLAY_SET}"               # trainer rows in other languages (on
 voice_source = "${VOICE_SOURCE}"           # a merged checkpoint carrying the chosen voice rows (bake)
 v005_adapter = "${V005_ADAPTER}"           # the published v0.0.5 adapter, downloaded (row-start)
 row_start = "${ROW_START}"                 # empty: row-start puts v0.0.5 together from its adapter; or a merged v0.0.5
-baseline_gguf = "${BASELINE_GGUF}"         # v0.0.1 as a GGUF directory (the baseline every test compares against)
+baseline_gguf = "${BASELINE_GGUF}"         # v0.0.1 as published: the folder of its GGUF file (the baseline of the tests)
 eval_lines = "${EVAL_LINES}"               # held-out short lines, JSONL {"digest", "text"} (render, card, gate)
 eval_prose = "${EVAL_PROSE}"               # long prose: <id>.txt (title, blank line, paragraphs) + about.json (pages)
+fleurs = "${FLEURS_ROOT}"                  # google/fleurs, downloaded: people reading aloud in many languages (languages)
+language_lines = "${LANGUAGE_LINES}"       # or your own sentences with recordings, JSONL (src/language_lines.py; languages)
+base_voice_gguf = "${BASE_VOICE_GGUF}"     # the untouched base with your voice, a model file. Empty: languages makes it
 
 # ---------------------------------------------------------------------------------------------------- 1. data
 [data.language]
@@ -204,7 +207,7 @@ voice_audio = {}
 [convert]
 key = "recipe-h1"                          # the GGUF cache key (qwen-talker-<key>-q8_0.gguf)
 quant = "q8_0"
-q4_0 = true                                # also qwen-talker-<key>-q4_0.gguf: Q4_0 on the transformer blocks' linear
+q4_0 = true                                # also <key>-q4_0/qwen-talker-<key>-q4_0.gguf, a folder of its own: Q4_0 on the transformer blocks' linear
                                            # weights only, made from the q8_0 file by scripts/cp_requant.py; heads,
                                            # embeddings and norms stay q8_0. It loses more sentence endings than q8_0
                                            # (docs/what-went-wrong.md). Set false on a 0.6B build: nothing here does it
@@ -216,6 +219,9 @@ voices = ["hk_voice_343"]                  # v0.0.5 ships 343 only (2026-10-24):
                                            # runaways and long pauses, with a 2.4 dB flatter range
 baseline_name = "V1"
 baseline_speaker = "hk_cantonese_speaker"  # v0.0.1's baked voice
+own_baseline = { sha256 = "", reason = "" }   # BASELINE_GGUF has to name v0.0.1 as it was published, known by its sha256, and every
+                                           # other file is refused. To compare with a file of your own, write its whole sha256
+                                           # here and why, and its voice in baseline_speaker. `ready` prints the reason
 draws = 2                                  # 200 lines x 2 draws = 400 clips per voice, as in the lab
 expect_lines = 200
 chunk_hi = 45                              # long-prose chunk ceiling: 70 skipped whole clauses, 45 and 26 did not; over
@@ -238,12 +244,83 @@ skip_alpha = 0.05
 pause_s = 1.0                              # A9: an internal pause this long is a stall (2026-10-24)
 pause_alpha = 0.05
 # THE OWNER SET A7 ASIDE FOR THIS RELEASE (2026-10-22): H1's loudness range read -0.83 dB against v0.0.1, which A7
-# vetoes. The owner's reading: the change of room acoustics between the two likely confounds it. The lab tested
-# that the same day and found the opposite direction: a planted room NARROWS this measure (-5.0 dB median on 120 of
-# H1's lines), so room acoustics in v0.0.1's renders would lower its range, not raise it. The waiver is the owner's
-# judgement, not a measured confound. A7 is still measured and a firing is reported as waived_vetoes; the model card
-# must state the measured flatness. Remove the entry to restore the veto.
+# vetoes. The released v0.0.5, a later training of the same recipe, reads 1.4 dB narrower. The owner's reading: the
+# change of room acoustics between the two likely confounds it. The lab tested that the same day and found the opposite
+# direction: a planted room NARROWS this measure (-5.0 dB median on 120 of H1's lines), so room acoustics in v0.0.1's
+# renders would lower its range, not raise it. The waiver is the owner's judgement, not a measured confound. A7 is
+# still measured and a firing is reported as waived_vetoes; the model card must state the measured flatness. Remove the
+# entry to restore the veto. The reason itself is in [[set_aside]], for v0.0.5's file alone: `recipe.py ready` refuses
+# another build until its owner has decided about A7 again.
 waived = ["A7_liveliness"]
+
+# ---------------------------------------------------------------------------------------------------- 7d. every language
+[languages]
+# `recipe.py languages`: does the build still speak each language that its file lists? (docs/release-gate.md)
+# WHAT A NAME MEANS IN YOUR MODEL. `chinese` is Mandarin in the base. In this recipe's voice it is Cantonese. The names of the
+# other languages, and mandarin, cmn, cantonese and yue, need no line here. A name of your own does.
+meant = { chinese = "cantonese" }
+seed_word = "lang006"                      # any fixed word: a clip's starting number comes from it and the sentence. This one and
+                                           # order_word below are those behind the table in docs/release-gate.md
+min_free_mib = 8000                        # refuse to start on a card with less free memory
+
+[languages.sentences]                      # src/language_lines.py: which sentences of google/fleurs
+order_word = "lang006-v1"                  # any fixed word: it only settles the order. Another word, other sentences
+person_s = [[4.0, 10.0], [3.0, 12.0], [3.0, 15.0], [3.0, 18.0]]   # seconds of a person's recording. The first pair that gives
+                                           # a language its sentences is used
+shortest = 4                               # words, or characters in a language written without spaces
+
+[languages.rule]
+# src/language_rule.py. These numbers were fixed before v0.0.6 was judged by them. The rule tries itself on made-up losses
+# before every use, and refuses numbers that let one through.
+margin = 0.05                              # the error that a language may lose and still count as kept
+confidence = 0.975                         # one-sided, at each look. Two looks pass a loss of exactly the margin in under 1 of 20
+lines = 24                                 # sentences a look
+takes = [1, 2]                             # clips of each sentence, at the first look and at the second
+people_most = 0.25                         # over this error on people's recordings, the recognisers cannot score a language
+other_over_people = 0.05                   # the model compared with has to read as well as people do, but for this much
+other_failed_most = [3, 9]                 # of its 24 clips, and of its 96
+more_failed_most = [2, 5]                  # more failed clips than the other model's: a pass allows this many
+more_failed_veto = 0.25                    # this share of the clips failing beyond the other model's is a veto
+more_failed_in_all = 5                     # a 4-bit file: more failed first clips than its 8-bit file's over all languages
+least_scored = 0.75                        # the share of sentences that a pass needs a score for
+cut_clips = 8                              # planted: clips of the base with their middle cut out
+cut_share = 0.2                            # how much of a clip that is
+cut_caught = 7                             # how many of the 8 each recogniser must read worse
+spoken_pass = 0.90                         # the share of Mandarin clips that must be heard as Mandarin for a pass (Cantonese too)
+spoken_veto = 0.50                         # at this share or under it, a veto
+reader_people = 0.95                       # the share of people's Mandarin and Cantonese that SenseVoice must name right
+reader_built = 0.90                        # and of the base's Mandarin clips and v0.0.1's Cantonese ones
+limit_times = 3.0                          # a clip may run to this many times the language's longest recording, then it is cut off
+too_long = 2.5                             # a clip failed when its speech lasts this many times a person's
+too_short = 0.4
+# A Japanese sentence with kanji that one recogniser wrote in kana alone is left out for that recogniser, when the other read
+# the clip with at most this error and at most this share of the sentence's own kana is missing.
+kana = { other_error = 0.10, own_missing = 0.10 }
+
+# ---------------------------------------------------------------------------------------------------- 7e. lost endings
+[endings]
+# `recipe.py endings`: does a file lose the last words of long pieces more often than the file it is compared with?
+# (src/endings.py, docs/release-gate.md)
+min_free_mib = 8000                        # refuse to start on a card with less free memory
+
+[endings.rule]
+# These numbers were fixed before v0.0.5's 4-bit file was judged by them, and it failed. The three "least" numbers came later:
+# that test had 48 passages and 31 long pieces. The rule tries itself on made-up losses before every use.
+lost = 2                                   # an ending is lost when BOTH recognisers lack at least this many characters at the end
+alpha = [0.005, 0.02]                      # a veto: the sign test over passages at or under this, at the first and the second look
+even_passages = 2                          # a pass allows at most this many more passages worse than better,
+even_clips = 5                             # and at most this many more clips: two bad pieces can come back at every reading
+confidence = 0.975                         # one-sided, for the interval around the difference in misread characters
+worse = 0.02                               # misread text: a veto needs this much on both recognisers, and both intervals over 0
+margin = 0.05                              # and a pass needs both intervals under this
+stop = 9                                   # so many more failed clips in the first reading end the test
+quiet = 0.02                               # a clip whose loudest 10 ms are under this has failed
+cap_tokens = 500                           # a clip may run 40 s, then it is cut off
+long_chars = 36                            # the second look reads the pieces of at least this many characters
+plants = { clips = 24, min_chars = 30, cut_chars = [5, 9], named = [20, 23], whole_named = 0 }   # the known answers: of 24 clips
+                                           # with 5 and 9 characters cut off, 20 and 23 must be named, and of the whole ones none
+passages_least = 40                        # with less long prose than this the test does not start
+long_least = 24
 
 # ---------------------------------------------------------------------------------------------------- 8. pages
 [pages]
@@ -253,6 +330,26 @@ stories = []                               # text ids from eval_prose, in page o
 max_chars = 0                              # 0 = cut at paragraph ends only
 blind = true
 two_recognisers = true                     # final pages: redraw chunks both recognisers hear losing text
+same_clip = 4                              # so many cards play one clip on every side. A listener who calls their sides different
+                                           # hears a difference where there is none. 0: no such cards
+same_clip_most = 1                         # more of them called different, and the listening counts as not shown
+answered_least = 0.9                       # the share of cards that must be answered
+
+# ---------------------------------------------------------------------------------------------------- 9. what is set aside
+# `recipe.py ready` refuses a build while a test is missing, stale, not shown or rejected. THE OWNER OF THE RELEASE may set a test
+# aside, and nobody else. `ready` then shows the reason in place of a result. It never shows a pass. Each entry has:
+#   test    "gate", "endings", "languages" or "listening", or a list of them
+#   part    one part of the test, by the name that `ready` prints, or "*" for the whole test. It has to be written: a forgotten
+#           line must not set a whole test aside
+#   voice   the voice, or "*" for every voice in the file. It has to be written too
+#   files   the sha256 of each file it was decided for (at least the first 12 digits). A new build needs a new decision
+#   reason  why, in a sentence that you would put on the model page
+[[set_aside]]
+test = "gate"
+part = "A7_liveliness"
+voice = "hk_voice_343"
+files = ["4eb27e5a3434d15ca818814b8e4f0f1941716654afb8543866732b62f9227041"]   # v0.0.5's 8-bit file
+reason = "The loudness range is 1.4 dB narrower than v0.0.1's. The owner takes a change of room acoustics for the likely cause. A test with a planted room did not support that."
 
 # ---------------------------------------------------------------------------------------------------- scoring
 [score]
@@ -389,7 +486,7 @@ clips_sha256 = "d7ceaf194a0c61a8c5c34d840bb2302882a0d28f79625ee097ddc270732e7875
 train_sha256 = "306d2b43719f9d1abdc9df283a7af617682b152335dc33ffbb59892f2c2e5c4c"       # 557 clips
 dev_sha256 = "03675a0d8e0b1754632c4dd05fd102715b8e831b86c58fd316e0fba58a30dc04"         # 83 clips
 # Which of the 1,032 passed, one bit a clip in the order of the list: 646, and the first 640 were used. The release was
-# judged with a second reader that this recipe does not have, so its choice is written down here (src/row_clips.py).
+# judged with a second reader that this stage does not use, so its choice is written down here (src/row_clips.py).
 kept = [
     "abce6afd5fe3de7faf7f53f52670b6bc933f0639cf95733dadeaba69de7e36be",
     "64a96fd9d24f3bae876fdd78bf2ed31fbf39ea7b9f61fa47fb47dcbd74fbf5f6",

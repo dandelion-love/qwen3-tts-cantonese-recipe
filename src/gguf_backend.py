@@ -866,9 +866,13 @@ def model_languages_supported() -> bool:
     return _cli_takes_model_languages(str(CLI_BIN))
 
 
+TENSOR_TYPES = "(tensor types)"                         # not a key of the file: ask _gguf_values for it like for one
+UNDER_8_BITS = {2, 3, 6, 7, 10, 11, 12, 13, 14}         # ggml's numbers for Q4_0 Q4_1 Q5_0 Q5_1 Q2_K Q3_K Q4_K Q5_K Q6_K
+
+
 def _gguf_values(path: Path, wanted: set) -> dict:
     """The values of the `wanted` keys of a GGUF file, reading no further than the last of them. gguf.GGUFReader
-    indexes the whole vocabulary first, which takes 4 s on a talker."""
+    indexes the whole vocabulary first, which takes 4 s on a talker. TENSOR_TYPES gives the set of its tensors' ggml types."""
     size = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}     # bytes per value type
     signed, string, array = (1, 3, 5, 11), 8, 9
     out: dict = {}
@@ -892,7 +896,8 @@ def _gguf_values(path: Path, wanted: set) -> dict:
 
         if take(4) != b"GGUF":
             raise ValueError("not a GGUF file")
-        number(4), number()                             # version, tensor count
+        number(4)                                       # version
+        tensors = number()
         for _ in range(number()):
             key = value(string)
             got = value(number(4))
@@ -900,6 +905,13 @@ def _gguf_values(path: Path, wanted: set) -> dict:
                 out[key] = got
                 if len(out) == len(wanted):
                     break
+        if TENSOR_TYPES in wanted:                      # the tensor list follows the last key
+            out[TENSOR_TYPES] = set()
+            for _ in range(tensors):
+                value(string)                           # its name
+                [number() for _ in range(number(4))]    # its shape
+                out[TENSOR_TYPES].add(number(4))
+                number()                                # its place
     return out
 
 

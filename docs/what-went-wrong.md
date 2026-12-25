@@ -8,20 +8,18 @@ The most costly mistake comes first. "The base" is Qwen's public model, before o
 
 - **What happened.** You ask the model for a language by name, and the base speaks Mandarin for `chinese`. We trained on Cantonese clips only, and gave no language name with them, so nothing in training kept Mandarin in place. That is the likely cause. We have not tested it by training another way. v0.0.5 read Mandarin sentences in Cantonese, and our pages did not say so. In the other nine languages v0.0.6's 8-bit file, the larger of its two files, passed a later check by recognisers. It reads them with v0.0.5's weights. Its Japanese is a little worse than the base's.
 - **How we found out.** On 2026-12-22 we tested ten other languages. SenseVoice, a recogniser that also names the language, heard Cantonese in all 48 of v0.0.5's Mandarin clips, and Mandarin in all of the base's.
-- **Why we missed it.** [The release gate](release-gate.md) asks for Cantonese only.
+- **Why we missed it.** Every test in [the release gate](release-gate.md#cantonese-in-detail) asked for Cantonese only.
 - **What fixed it.** v0.0.6 adds Mandarin under its own name, `cmn`, and changes nothing else. `chinese` is still Cantonese. One Cantonese speaker listened to short sentences and accepted the Mandarin. No native Mandarin speaker has judged it.
-- **In your build:** make [the base with our voice](rebuild-v0.0.5.md#the-released-voice-on-the-untouched-base). Let both models read about 24 Mandarin sentences, and listen. Each line of `mandarin.jsonl` is like `{"digest": "m01", "text": "今天天气很好。"}`, with its own `digest`.
+- **In your build:** run [`recipe.py languages`](release-gate.md#every-language) before you publish. It lets your build and the base read the same sentences in the same voice, in every language that your file lists, and gives each language one word: pass, veto or not shown. Its rule rejects v0.0.5 for its Mandarin.
 
   ```bash
-  mkdir -p ~/.qwen-tts-gguf/recipe-h1-q4_0                    # the 4-bit file moves out: one model in each folder
-  mv ~/.qwen-tts-gguf/recipe-h1/*-q4_0.gguf ~/.qwen-tts-gguf/recipe-h1-q4_0/
-  for m in recipe-h1 base-hk-voice; do
-    python src/render_short.py --arm $m --gguf ~/.qwen-tts-gguf/$m --speaker hk_voice_343 \
-        --lines mandarin.jsonl --out heard --draws 1
-  done
+  export FLEURS_ROOT=~/datasets/fleurs                        # sentences that people read aloud, which you download
+  python recipe.py languages --profile 1_7b
   ```
 
-  The clips are in `heard/recipe-h1/clips` and `heard/base-hk-voice/clips`. No command here names the language for you; `part_sensevoice` in `src/row_clips.py` shows how we ask SenseVoice. The default profile, `1_7b`, also trains on Cantonese alone, so it most likely loses Mandarin too. We have not tested that. You can [give the language back](other-languages.md#giving-a-finished-model-one-language-back).
+  [Commands](commands.md#every-language-recipepy-languages) says what to download. A pass means that programs could read the words back. So also listen to each language that you promise, or ask somebody who speaks it.
+
+  The default profile, `1_7b`, also trains on Cantonese alone, so it most likely loses Mandarin too. We have not tested that. You can [give the language back](other-languages.md#giving-a-finished-model-one-language-back).
 
 ## Our first checks for Mandarin were wrong
 
@@ -29,7 +27,7 @@ The most costly mistake comes first. "The base" is Qwen's public model, before o
 - **How we found out.** The same test held recordings of people, and we knew their language. Whisper called nearly all of them Mandarin, the Cantonese ones too. We then tried SenseVoice. It was right for all 72 recordings of people speaking either language.
 - **Why we missed it.** Before the test, we had not tried either check on clips whose answer we knew. That takes about a minute.
 - **What fixed it.** We use SenseVoice, on formal sentences only. Everyday Cantonese wording misleads it: of 34 such clips that a listener heard as Mandarin, it was right for 18.
-- **In your build:** try every new check on clips whose answer you know: some that must pass and some that must fail. `python src/release_gate.py --self-test` shows how the gate does it.
+- **In your build:** try every new check on clips whose answer you know: some that must pass and some that must fail. `recipe.py languages` does this in every run, before it judges anything, and gives no verdict where one of them comes out wrong. One of them is v0.0.1's Cantonese, so set `BASELINE_GGUF` too. `python src/test_language_check.py` shows it on made-up models.
 
 ## Long sentences lose their last words
 
@@ -37,7 +35,7 @@ The most costly mistake comes first. "The base" is Qwen's public model, before o
 - **How we found out.** We read the results clip by clip, after every language had passed.
 - **Why we missed it.** One lost ending hardly moves an average, and the gate counts skipped text only from four characters up.
 - **What fixed it.** Nothing yet. The likely cause is short training clips: half are under 4.1 seconds, and 48 of about 62,600 are over 12. We have not tested that.
-- **In your build:** keep a piece under about 10 seconds, or 35 Cantonese characters with punctuation. Set `chunk_hi = 35` under `[eval]` in `recipe.toml`, or give `src/render_story.py` `--hi 35`. This lowers the risk only. `recipe.py card` counts all dropped characters together, and nothing here counts the lost endings of long pieces by themselves, so listen to the ends of your longest pieces.
+- **In your build:** keep a piece under about 10 seconds, or 35 Cantonese characters with punctuation. Set `chunk_hi = 35` under `[eval]` in `recipe.toml`, or give `src/render_story.py` `--hi 35`. This lowers the risk only. Run `recipe.py endings` too. It counts lost endings by themselves, and [rejects a file that loses more of them](release-gate.md#lost-endings) than the one it is compared with. It reads Cantonese only, so listen to the ends of your longest pieces in other languages.
 
 ## The 4-bit file came out too early
 
@@ -45,7 +43,7 @@ The most costly mistake comes first. "The base" is Qwen's public model, before o
 - **How we found out.** We tested both files on long pieces and in ten languages.
 - **Why we missed it.** One listener had compared 12 pairs of short lines, and we skipped the release gate.
 - **What fixed it.** Nothing in the file. The model pages now tell you to use the 8-bit file for those three languages, and to keep Cantonese pieces to about 35 characters with the 4-bit file.
-- **In your build:** `convert` makes a 4-bit file unless you set `q4_0 = false` under `[convert]`. If you keep it, test it like another model, from its own folder.
+- **In your build:** `convert` makes a 4-bit file unless you set `q4_0 = false` under `[convert]`. If you keep it, test it like another model. Every test here does that now, and `recipe.py ready` refuses a 4-bit file that has only the 8-bit file's results. On the clips above, `recipe.py endings` rejects v0.0.5's 4-bit file.
 
 ## Our first Mandarin lost first characters
 
@@ -53,7 +51,7 @@ The most costly mistake comes first. "The base" is Qwen's public model, before o
 - **How we found out.** We looked at where in the sentence the errors were.
 - **Why we missed it.** Our rule looked at the average error and at the language of the whole clip. One wrong first character hardly moves either.
 - **What fixed it.** The same clips, left whole: 0 of 120. How the cut does its harm is not known.
-- **In your build:** give `trainer/train_language_rows.py` the options `--opening_frames 2 --max_opening_loss 3`, and your held-out clips with `--dev_jsonl`. It then refuses to start when the clips are cut like these.
+- **In your build:** give `trainer/train_language_rows.py` the options `--opening_frames 2 --max_opening_loss 3`, and your held-out clips with `--dev_jsonl`. It then refuses to start when the clips are cut like these. These options are the guard. `recipe.py languages` does not count lost first characters, and `recipe.py ready` does not ask for such a count.
 
 ## You cannot rebuild our exact Mandarin
 
@@ -68,8 +66,8 @@ The most costly mistake comes first. "The base" is Qwen's public model, before o
 - **What happened.** On a few cards of a blind page, both sides were the same clip. A difference was reported on more of them than our rule allows. So we did not use the page's counts, and v0.0.6 has not passed a blind test.
 - **How we found out.** Those cards were there for this.
 - **Why we missed it.** The likely cause is the page: when you answer one card, the next card starts to play at once, so you can miss its beginning.
-- **What fixed it.** Nothing here yet. Pages from `recipe.py pages` still do that.
-- **In your build:** press the space bar to hear a card again before you answer. No command here adds cards with one clip on both sides.
+- **What fixed it.** Pages from `recipe.py pages` now stay silent until you press the space bar or the letter of a side. Nobody has listened to such a page yet, so we do not know whether that was the cause.
+- **In your build:** keep `same_clip = 4` under `[pages]` in `recipe.toml`. Four cards then play one clip on every side. `recipe.py listened` says how many of them the listener called different, and with more than one the listening does not count.
 
 ## An averaged voice was flatter
 

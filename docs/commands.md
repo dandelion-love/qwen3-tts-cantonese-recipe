@@ -17,9 +17,10 @@ export LANG_SELECTED_DIR=~/datasets/cv-lang-v22    # or: a set already selected 
 export SPEAKER_SELECTED_DIR=~/datasets/cv-voice6   #     is run for it, only ingest (see above)
 export VOICE_SOURCE=~/models/release-merged        # a merged checkpoint carrying the chosen rows 3000 and 3001; leave
                                                    #     it unset for your own voice, and set [bake].voice_audio
-export BASELINE_GGUF=~/.qwen-tts-gguf/v0.0.1       # v0.0.1 converted to GGUF
+export BASELINE_GGUF=~/.qwen-tts-gguf/v0.0.1       # the published v0.0.1 (see "The baseline" below)
 export EVAL_LINES=~/eval/held-out-lines.jsonl      # {"digest", "text"} per line, 200 lines
 export EVAL_PROSE=~/eval/prose                     # <id>.txt: title, blank line, paragraphs; plus about.json
+export FLEURS_ROOT=~/datasets/fleurs               # google/fleurs: sentences read aloud in many languages (below)
 
 python recipe.py check                             # paths, modules, runtime, free card memory
 python recipe.py select                            # 1
@@ -34,11 +35,15 @@ python recipe.py convert                           # 6
 python recipe.py render                            # 7a  (GPU)
 python recipe.py gate                              # 7b  (GPU: Qwen3-ASR, the aligner)
 python recipe.py card                              # 7c  (GPU: SenseVoice, ECAPA)
+python recipe.py languages                         # 7d  (GPU: rendering, Qwen3-ASR, Whisper; SenseVoice on the processor)
+python recipe.py endings                           # 7e  (GPU: rendering, Qwen3-ASR; SenseVoice on the processor)
 python recipe.py pages                             # 8   (GPU: the redraw)
+python recipe.py listened --code '...'             # 8   the listener's answers, then the owner's --accept or --reject
+python recipe.py ready                             # 9   what is still untested, and the commands to run; changes nothing
 python recipe.py score                             # any time after 4a or 4b: the saved checkpoints, scored
 ```
 
-Or all of them in one command, which also verifies the result: `python recipe.py run --profile 1_7b` (below).
+Stages 1 to 6 in one command, which also verifies the result: `python recipe.py run --profile 1_7b` (below).
 
 Add `--dry-run` to any stage to print what it would run. Every stage writes `$RECIPE_WORK/records/<stage>.json` (commands, data sha256, MLflow run id, this repository's commit) and logs to `$RECIPE_WORK/logs/`. Those records ship with any weights this recipe produces.
 
@@ -81,9 +86,11 @@ and `published` tables.
   stage that ran with another `recipe.toml`. The first stage that fails stops the run, which prints that stage's log.
 - **Convert.** It writes the q8_0 talker. With `[convert].q4_0 = true` it also writes a Q4_0 talker from the q8_0
   file, using the vendored `scripts/cp_requant.py`. Only the transformer blocks' linear weights become Q4_0; heads,
-  embeddings and norms stay q8_0. It then writes `SHA256SUMS` beside them. The 4-bit file
-  [loses more endings than the 8-bit one](what-went-wrong.md#the-4-bit-file-came-out-too-early). `render` accepts one
-  talker in a folder, so after `verify` move the 4-bit file to a folder of its own.
+  embeddings and norms stay q8_0. It then writes `SHA256SUMS`. The 4-bit file
+  [loses more endings than the 8-bit one](what-went-wrong.md#the-4-bit-file-came-out-too-early). Each talker gets
+  a folder of its own, `<key>` and `<key>-q4_0`, because `render` accepts one talker in a folder. So nothing has to be
+  moved by hand. `SHA256SUMS` stays beside the q8_0 file and names both. A 4-bit file that an earlier version left in
+  the 8-bit folder is moved.
 - **Verify.** It compares `SHA256SUMS` with `[profile.NAME.release]` and reports each file as match, MISMATCH,
   missing or not recorded. On a mismatch, it compares each stage's recorded output digest with
   `[profile.NAME.stages]` and names the first stage that differs. `records/verify.json` holds every stage's digest,
@@ -103,6 +110,109 @@ released. `verify` reports its talkers as "not recorded" until they are.
 | `convert`'s Q4_0 step | 20 s (CPU) | `requant-check` on the published 1.7B q8_0 talker, under WSL |
 
 The other stages have not been timed one by one.
+
+## Every language: `recipe.py languages`
+
+[What it tests and what it cannot hear](release-gate.md#every-language). It needs a CUDA card with 8 GB free, the GGUF runtime, Qwen3-ASR, SenseVoice, Whisper, and sentences. Download the last two once:
+
+```bash
+hf download openai/whisper-large-v3 --include "*.json" "*.txt" "model.safetensors"      # about 3 GB, to the HF cache
+export FLEURS_ROOT=~/datasets/fleurs                                                    # about 2.3 GB, CC BY 4.0
+for x in cmn_hans_cn en_us ja_jp ko_kr de_de fr_fr ru_ru pt_br es_419 it_it yue_hant_hk; do
+  hf download google/fleurs --repo-type dataset --revision 70bb2e84b976b7e960aa89f1c648e09c59f894dd \
+      --local-dir "$FLEURS_ROOT" data/$x/dev.tsv data/$x/audio/dev.tar.gz
+done
+python recipe.py languages --profile 1_7b                    # the files that `convert` made
+python recipe.py languages --files MY-q8_0.gguf              # or files that you name
+python recipe.py languages --files MY-q4_0.gguf --q8 MY-q8_0.gguf      # a 4-bit file, and the 8-bit one it was made from
+```
+
+- **The base with your voice** is what a build is compared with. The stage makes it from `TTS_BASE_MODEL` and the voice rows in your export, and keeps it. If you have the file already, set `BASE_VOICE_GGUF`. Files that you name with `--files` are asked for the voices in `[eval].voices`.
+- **Cantonese** is compared with v0.0.1, so it needs [`BASELINE_GGUF`](#the-baseline-v001). The Mandarin answer needs a sound check of SenseVoice on people's Cantonese recordings, so keep `yue_hant_hk` in the download.
+- **Your own sentences.** Set `LANGUAGE_LINES` to a file with one JSON object a line. `language` is a name from `src/language_text.py`, and `audio` is a recording of a person who reads the sentence. A language needs 24 sentences, or 48 for a second look. Without recordings the stage cannot tell whether the recognisers can score the language.
+
+  ```json
+  {"language": "japanese", "text": "...", "audio": "japanese-01.flac"}
+  ```
+
+- **If you tuned your model on these sentences**, change `order_word` in `[languages.sentences]`. The stage then picks others. With only `dev` downloaded there are few left in Japanese, Korean and Italian: add `test.tsv` and `audio/test.tar.gz` for those.
+- **Where it goes.** Clips, sentences and readings lie in `$RECIPE_WORK/languages`. Each file and voice has a record in `$RECIPE_WORK/records/tests`, without any sentence in it. The command goes on where it was stopped, and a finished run is scored again in seconds.
+- **Time.** About 25 minutes for one file and 35 for two on a 12 GB RTX 3080 Ti, and about 10 more when some languages need a second look. That is an estimate from our own runs of the same steps.
+
+## Lost endings: `recipe.py endings`
+
+[What it tests and what it cannot hear](release-gate.md#lost-endings). It needs a CUDA card with 8 GB free, the GGUF runtime, Qwen3-ASR, SenseVoice, `EVAL_PROSE`, and `BASELINE_GGUF` for the 8-bit file.
+
+```bash
+python recipe.py endings --profile 1_7b                               # the files that `convert` made
+python recipe.py endings --files MY-q4_0.gguf --q8 MY-q8_0.gguf       # a 4-bit file, and the 8-bit one it was made from
+```
+
+- **The prose.** At least 40 passages, and 24 pieces of 36 characters or more. Ours was three stories. With less, the test says what is missing and does not start.
+- **Where it goes.** Clips and readings lie in `$RECIPE_WORK/endings`. The command goes on where it was stopped. A rebuilt file is rendered again.
+- **Time.** Our own run of the same steps, two files with both looks, took 93 minutes on a 12 GB RTX 3080 Ti.
+
+A 4-bit file is compared with its 8-bit file alone. To publish only the 4-bit one, test the 8-bit file too: [is it ready?](#is-it-ready-recipepy-ready)
+
+## The baseline: v0.0.1
+
+```bash
+hf download jmtl/hk-cantonese-cc0-qwen3-tts-GGUF --revision v0.0.1 --local-dir ~/.qwen-tts-gguf/v0.0.1
+```
+
+The tests know the file by its sha256 and refuse any other one. [Why, and how to use a baseline of your own](release-gate.md#what-counts-as-v001). If you change `BASELINE_GGUF`, the results from before are stale. Move `$RECIPE_WORK/eval` and `$RECIPE_WORK/pages` away before you render again.
+
+## When a test cannot tell
+
+`languages` and `endings` first try themselves on clips with a known answer. If one comes out wrong, the result is "not shown". The same command then gives the same answer again, because the sentences and the starting numbers are fixed. The reason is in the table:
+
+- **A model or a recording is missing:** set `BASELINE_GGUF`, or download what is named, and run the test again.
+- **A known answer came out wrong in `languages`:** let it read other sentences. Change `order_word` in `[languages.sentences]`, or give your own in `LANGUAGE_LINES`. Every language is then read again.
+- **A known answer came out wrong in `endings`:** give it other long texts in `EVAL_PROSE`, or more of them.
+- **The clips differ too much to say:** more sentences may help. Below 48 in a language there is no second look.
+
+Do this because a known answer was wrong, not because you did not like the result. The record keeps every earlier word, and `ready` shows an earlier rejection.
+
+## The listen: `recipe.py pages` and `recipe.py listened`
+
+`pages` builds one page for the 8-bit file, the 4-bit file and v0.0.1, and one more page for each further voice. Send `page.html` to the listener. Keep `key.json` to yourself.
+
+```bash
+python recipe.py listened --code '<the code from the page>'                  # says what was answered; decides nothing
+python recipe.py listened --accept hk_voice_343 --why "<why, in a sentence>"     # the owner's decision on the 8-bit file
+python recipe.py listened --reject hk_voice_343-q4_0 --why "<why>"               # and on the 4-bit file
+```
+
+- **A card starts when the listener asks:** the space bar plays it from the first side, a letter plays that side.
+- **Same-clip cards.** `same_clip` under `[pages]` sets how many. They need a blind page with at least three times as many cards. A card can be called different in two ways: a side is chosen, or its sides get different ratings.
+- **Old pages** still read: their answer codes have the same form.
+
+## Is it ready? `recipe.py ready`
+
+Set the same paths as for the tests (`EVAL_LINES`, `EVAL_PROSE`, `BASELINE_GGUF`, and `BASE_VOICE_GGUF` if you set it for `languages`). Without them `ready` cannot tell whether the texts or the models have changed, and it says "stale".
+
+[What each result means](release-gate.md#is-it-ready). It takes a few seconds, most of them for hashing the files. The table also goes to `$RECIPE_WORK/records/ready.json`.
+
+```bash
+python recipe.py ready --profile 1_7b
+python recipe.py ready --files MY-q8_0.gguf MY-q4_0.gguf --q8 MY-q8_0.gguf     # files that you name
+```
+
+To publish **only the 4-bit file**, the 8-bit one has to get through `endings` and `languages` as well:
+
+```bash
+python recipe.py endings --files MY-q8_0.gguf MY-q4_0.gguf --q8 MY-q8_0.gguf
+python recipe.py languages --files MY-q8_0.gguf MY-q4_0.gguf --q8 MY-q8_0.gguf
+python recipe.py ready --files MY-q4_0.gguf --q8 MY-q8_0.gguf
+```
+
+If the 8-bit file fails one of them, the 4-bit file's row stays open and says why.
+
+`render`, `gate` and `pages` judge the files that this build made. For files that you name, only `languages` and `endings` take `--files`.
+
+### The record that a test leaves
+
+Every test writes one JSON file for each model file and voice: `$RECIPE_WORK/records/tests/<test>--<file>--<voice>.json`. `languages`, `endings`, `gate` and `listened` do. It names the model file by its sha256, the word of the whole test and of each part, what a person set aside, what was compared, and a hash of the material and of the rule. So a record cannot be taken for another file's by mistake, and it is stale once the rule or the sentences change. The records are plain files: nothing stops somebody who edits them. `src/verdicts.py` says what each field is.
 
 ## Render languages
 
