@@ -65,7 +65,7 @@ export RECIPE_WORK=~/recipe-row                                        # a new f
 mkdir -p "$RECIPE_WORK/train/spk"
 ln -s /path/to/your/merged-model "$RECIPE_WORK/train/spk/final_merged"
 for s in row-start row-lines row-clips row-train row-choose convert languages; do
-  python recipe.py $s --profile 1_7b || break                          # about an hour and a half on a 12 GB RTX 3080 Ti, estimated
+  python recipe.py $s --profile 1_7b || break                          # about two and a quarter hours on a 12 GB RTX 3080 Ti, measured once
 done
 ```
 
@@ -133,8 +133,8 @@ and `published` tables.
   Q4_0 talker from the published q8_0 file alone, and compares it with the published Q4_0's sha256.
 
 - **Languages.** The last stage tests every language of every file that `convert` made. A lost language ends the run with an
-  error, each time that you give the command. The files stay. **Expect that for the 4-bit file:** v0.0.6's was rejected for Japanese and Portuguese, while the
-  8-bit file passed. [What the message says and what you can do](other-languages.md#if-the-run-rejects-a-file-at-its-end). A language that is "not shown" is no error, and the run names it.
+  error, each time that you give the command. The files stay. **Expect that for the 4-bit file:** v0.0.6's was rejected for Japanese and Portuguese, and that of
+  another model for Japanese and Cantonese. In our tests, no 8-bit file with the Mandarin row was rejected. [What the message says and what you can do](other-languages.md#if-the-run-rejects-a-file-at-its-end). A language that is "not shown" is no error, and the run names it.
 
 The `1_7b` profile's release hashes are not recorded yet: this recipe without the register filter has not been
 released. `verify` reports its talkers as "not recorded" until they are.
@@ -145,8 +145,8 @@ released. `verify` reports its talkers as "not recorded" until they are.
 |---|---|---|
 | `train-lang` | about 7 h on v0.0.5's 62,608 rows; longer now, since the language sets are no longer register-filtered | the v0.0.5 rebuild |
 | every other stage, together | about 1 h | the v0.0.5 rebuild, about 8 h end to end |
-| the five `row-` stages | about 50 min, estimated | [stage by stage](other-languages.md#what-run-does) |
-| `languages` | about 35 min for the two files, and 10 more for a second look, estimated | [Every language](#every-language-recipepy-languages) |
+| the five `row-` stages | about 36 min, measured once | [stage by stage](other-languages.md#what-run-does) |
+| `languages` | about 100 min for the two files, measured once, with a second look at six languages | [Every language](#every-language-recipepy-languages) |
 | `convert`'s Q4_0 step | 20 s (CPU) | `requant-check` on the published 1.7B q8_0 talker, under WSL |
 
 The other stages have not been timed one by one.
@@ -177,7 +177,7 @@ python recipe.py languages --files MY-q4_0.gguf --q8 MY-q8_0.gguf      # a 4-bit
 
 - **If you tuned your model on these sentences**, change `order_word` in `[languages.sentences]`. The stage then picks others. With only `dev` downloaded there are few left in Japanese, Korean and Italian: add `test.tsv` and `audio/test.tar.gz` for those.
 - **Where it goes.** Clips, sentences and readings lie in `$RECIPE_WORK/languages`. Each file and voice has a record in `$RECIPE_WORK/records/tests`, without any sentence in it. The command goes on where it was stopped, and a finished run is scored again in seconds.
-- **Time.** About 25 minutes for one file and 35 for two on a 12 GB RTX 3080 Ti, and about 10 more when some languages need a second look. That is an estimate from our own runs of the same steps.
+- **Time.** 100 minutes for two files on a 12 GB RTX 3080 Ti, measured once: 16 for the known answers, 22 for the first look and 61 for a second look at six languages. If all eleven need the second look, about 2 h 45 min, an estimate. One file takes less, and was not timed.
 
 ## Lost endings: `recipe.py endings`
 

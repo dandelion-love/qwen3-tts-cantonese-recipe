@@ -35,7 +35,7 @@ One veto rejects the build: the command writes its records and then ends with an
 
 The rule tries itself too, before every use: `[languages.rule]` has to give the right word for thirteen made-up builds, or nothing runs.
 
-**What it says about our own releases.** We gave this code the saved readings of our own tests of these files. Cantonese was not in those tests.
+**What it says about our own releases.** We gave this code the saved readings of our own tests of these files. Cantonese was not in those tests. Tried later, with clips from a processor, v0.0.6 was not shown for Cantonese in either file: [what that means](other-languages.md#if-the-4-bit-file-is-rejected-for-cantonese).
 
 | File | Rejected | Not shown | Passed |
 |---|---|---|---|
@@ -53,7 +53,7 @@ So a build made with this recipe will likely have its 4-bit file rejected as wel
 - Lost first characters. In [our first Mandarin](what-went-wrong.md#our-first-mandarin-lost-first-characters), both recognisers missed the first character in 24 of 119 clips. One wrong character in a sentence hardly moves the average, so this rule may not reject such a build. No test that `ready` asks for counts them. Three things guard against them, for Mandarin alone: the trainer's options `--opening_frames` and `--max_opening_loss`, `row-choose`, which [refuses a step that lost one](other-languages.md#how-the-step-is-chosen), and `row-verify`, which accepts only the released file.
 - Everyday Cantonese wording. SenseVoice goes by the wording as well: of 34 such clips that a listener heard as Mandarin, it was right for 18. So give it formal sentences if you use your own.
 
-**What is not proven.** The command has not yet run from end to end on a card. Its rule and its scoring gave the words in the table above. The three recognisers read eight recordings through it, on a processor. Its other steps, the rendering among them, ran only with [stand-ins for the models](clean-room.md#what-was-checked-and-what-was-not).
+**What is not proven.** The command has run from end to end on a card once, for the two files of [another model](other-languages.md#if-the-run-rejects-a-file-at-its-end). The table above is not from that run: it comes from saved readings.
 
 ## Lost endings
 

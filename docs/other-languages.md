@@ -14,22 +14,22 @@ v0.0.5 was trained on Cantonese alone and lost the base's Mandarin, most likely 
 
 | Stage | What it does | Time on a 12 GB RTX 3080 Ti |
 |---|---|---|
-| `row-start` | Converts your model as it is. Puts your voice on the untouched base, and converts that too | 2 to 3 min, no card |
+| `row-start` | Converts your model as it is. Puts your voice on the untouched base, and converts that too | 1 min, no card |
 | `row-lines` | Chooses sentences from the Common Voice zh-HK archive | under 1 min, no card |
-| `row-clips` | The untouched base reads them in Mandarin, in your voice. Recognisers sort the clips | 26 and 30 min for v0.0.6 |
+| `row-clips` | The untouched base reads them in Mandarin, in your voice. Recognisers sort the clips | 25 min; 26 and 30 for v0.0.6 |
 | `row-train` | Trains one row of 2,048 numbers, and nothing else | 73 and 75 s for v0.0.6 |
-| `row-choose` | Chooses one of the three saved steps by the rule below | about 12 min |
-| `convert` | Converts the model with the row, and checks that nothing but the row was added | about 1 min more |
-| `languages` | At the end: every language of both files against the untouched base | about 35 min, and 10 more when some languages need a second look |
+| `row-choose` | Chooses one of the three saved steps by the rule below | 9 min |
+| `convert` | Converts the model with the row, and checks that nothing but the row was added | 1 min |
+| `languages` | At the end: every language of both files against the untouched base | 100 min, with a second look at six languages. About 2 h 45 min if all eleven need it, an estimate |
 
-**That adds about an hour and a half** to the 8 hours or more of the rest. It is an estimate: the times of `row-clips` and `row-train` were measured when v0.0.6 was built, and the others are put together from measured parts.
+**That adds about two and a quarter hours** to the 8 hours or more of the rest. The times were measured once, on another model than v0.0.5. The language test used nearly all of the 12 GB card (11.8 GB, with the desktop on it), so close other programs.
 
 - **What you ask for.** `chinese` is Cantonese, as in our releases. `cmn` and `mandarin` are Mandarin. The base's nine other languages keep their names.
 - **Whose voice.** The one that `speaker_name` under `[train]` names. **With nothing changed and `VOICE_SOURCE` set, that is our `hk_voice_343`**, copied from the model that you name there. For your own, [build your own voice](../README.md#three-ways-in). The row's stages use no clip, hash or list of ours.
 - **What the row learns from.** The untouched base still speaks Mandarin, so it is the teacher. The sentences are Common Voice zh-HK transcripts (CC-0) that read as plain written Chinese, by the rule in `src/row_lines.py`. `src/row_clips.py` keeps a clip only if both Qwen3-ASR and SenseVoice read it back right, SenseVoice hears Mandarin, and its speed and length are usual. Before that it has to catch clips that were spoiled on purpose.
 - **Your Cantonese stays as it was.** The row is the only thing that changes. The export is compared with your model byte for byte, and so is each converted file, before the quantising to 4 bits. `row-choose` also reads six sentences in Cantonese with the row and without it, and stops if one sample differs. A sentence that differs is read once more by both before that.
 - **Disk.** 20 GB have to be free when it starts. A stopped run needs less by what the row has written already. The most in use at one time is about 15 GB, and about 11 GB stay: your model with the row, its converted files, and the two that `row-start` made. You can delete the last two after the test. What needs them later makes them again: `run` does it by itself, and a stage that you start by hand says to run `row-start` first.
-- **Another bake.** After a second `bake`, give the `run` command again. It sees that the model has changed, and makes the clips, the row and the converted files again: about an hour, by the estimates above. `convert` by itself refuses, because the row belongs to the model from before. A changed setting in the `[language_row]` tables is seen in the same way, and the stages that depend on it run again.
+- **Another bake.** After a second `bake`, give the `run` command again. It sees that the model has changed, and makes the clips, the row and the converted files again: about 40 minutes, by the times above, and then the test of every language. `convert` by itself refuses, because the row belongs to the model from before. A changed setting in the `[language_row]` tables is seen in the same way, and the stages that depend on it run again.
 - **A second build.** Give it another `RECIPE_WORK` and another `key` under `[convert]`. The converted files are filed under the key, so two builds with one key overwrite each other's. `run` notices that and makes its own again, which takes time.
 
 ### What you have to download for it
@@ -98,7 +98,7 @@ If you turn the setting on later, the same command adds the row to the finished 
 
 ### If the run rejects a file at its end
 
-**With the settings as they are, expect this for the 4-bit file.** v0.0.6's 4-bit file was rejected for Japanese and Portuguese, and Italian was not shown. Its Mandarin passed. The 8-bit file passed in all ten languages of the base ([the table](release-gate.md#every-language)). A fresh build has the same kind of training and the same 4-bit step, so it will likely end in the same way. No fresh build has been through this test yet.
+**With the settings as they are, expect this for the 4-bit file.** v0.0.6's 4-bit file was rejected for Japanese and Portuguese, and Italian was not shown. Its Mandarin passed. The 8-bit file passed in all ten languages of the base ([the table](release-gate.md#every-language)). We also ran these stages once on another model: v0.0.5, trained for two more epochs. Its 4-bit file was rejected for Japanese and Cantonese, and its 8-bit file was not shown for the same two. Mandarin passed in both. A fresh build has the same kind of training and the same 4-bit step, so expect it to end in a similar way. No fresh build has been through this test yet.
 
 The message names each rejected file with its languages, the files that passed, and which file to use for a rejected language. It says that Mandarin or Cantonese is not affected only if every file passed in it; for Cantonese that takes `BASELINE_GGUF`. The same command ends with the same error again, because the files are the same.
 
@@ -119,10 +119,29 @@ The message names each rejected file with its languages, the files that passed, 
 
 If the 8-bit file is rejected too, the training or the row did it, and not the 4-bit step. Keep the language [by one of the other ways](#keeping-the-other-languages), or say on the model page that it is lost. Do not loosen the test's numbers: it tries itself on made-up builds before every use, and refuses numbers that let a lost language through.
 
+#### If the 4-bit file is rejected for Cantonese
+
+The 4-bit file read formal Cantonese sentences clearly less well than v0.0.1 did. The sentences are written Chinese, like a newspaper or an encyclopedia, read aloud in Cantonese. They are not everyday speech. The error is the share of characters that a recogniser wrote otherwise. It says nothing about how the voice sounds.
+
+The message names only the total. In our trial it had two parts:
+
+- **The 4-bit step.** It added 5 misread characters in 100 for one recogniser and 9 for the other.
+- **What was there before it.** The 8-bit file already had 4 to 5 in 100 more than v0.0.1. That is the training, and it may partly be the voice, because v0.0.1 has another one. Look at the 8-bit file's line for Cantonese: `not shown` with an average near 0.05 means the same for yours.
+
+**Some clips came out as Mandarin**, although Cantonese was asked for: by the third recogniser, 7 of 96 from the 4-bit file and 2 of 96 from the 8-bit file. From v0.0.6 it was none. The test rejects a file for this only at half of the clips, and does not pass it under 90 in 100. The added row is not the cause: it is not read when you ask for Cantonese.
+
+What to do:
+
+1. Listen to a few clips of both files, in `$RECIPE_WORK/languages/clips`. Start with sentences that both recognisers misread, and check that they are Cantonese.
+2. Use the 8-bit file for Cantonese, or make no 4-bit file (`q4_0 = false`).
+3. If the 8-bit file is near the limit too, another 4-bit file will not mend that. The loss is in the model before the 4-bit step. We have not tried what mends it there.
+
+**`not shown` for Cantonese is common and is not a rejection.** On these sentences v0.0.6's own two files are not shown: 0.02 (Qwen3-ASR) and 0.04 (Whisper) above v0.0.1 at 8 bits, 0.04 and 0.07 at 4 bits. Those clips were made on a processor. More sentences would settle it. Until then a listener decides, and [`ready`](release-gate.md#is-it-ready) wants that written down.
+
 ### What is not proven
 
-- **The whole way has not been run on a graphics card.** Every stage ran on a small made-up model with stand-ins for the renderer and the recognisers (`python src/test_added_row.py`, `python src/test_row_choice.py`). The stages up to `row-train` are the ones that built v0.0.6 on a card.
-- **It has not been tried on another model than v0.0.5**, or in a voice other than `hk_voice_343`. A build from another voice, or on the 0.6B base, may find no step.
+- **The stages after the training have run to the end on a graphics card once,** on v0.0.5 trained for two more epochs, in the voice `hk_voice_343`. A step was chosen, nothing but the row changed, and Mandarin passed in both files. The last test rejected the 4-bit file for Japanese and Cantonese, so not every file passed. `run` as one command, from the training on, has not been run on a card with these stages in it.
+- **It has not been tried on a model trained from the base,** in a voice other than `hk_voice_343`, or on the 0.6B base. Such a build may find no step.
 - **No person has judged the Mandarin of a new build.** One Cantonese speaker accepted v0.0.6's. Recognisers do not hear an accent, a wrong tone or a click. So listen to it, or ask somebody who speaks Mandarin.
 - **A row can lose first characters and get through.** With 40 sentences, a row that loses one in 10 is let through about once in 70 times for each step, and one that loses one in 100 about two times in three.
 - **Nine other languages.** The row does not touch them, but the training before it may have harmed them. The test at the end is there for that.

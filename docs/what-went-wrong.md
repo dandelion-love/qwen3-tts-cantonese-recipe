@@ -19,7 +19,7 @@ The most costly mistake comes first. "The base" is Qwen's public model, before o
 
   [Commands](commands.md#every-language-recipepy-languages) says what to download. A pass means that programs could read the words back. So also listen to each language that you promise, or ask somebody who speaks it.
 
-  The default profile, `1_7b`, also trains on Cantonese alone. So `run` now [adds a Mandarin row](other-languages.md#what-run-does) to the model it has trained, and ends with this test. A lost language ends it with an error. That has not yet been run on a graphics card.
+  The default profile, `1_7b`, also trains on Cantonese alone. So `run` now [adds a Mandarin row](other-languages.md#what-run-does) to the model it has trained, and ends with this test. A lost language ends it with an error. The stages after the training ran on a graphics card once, and that test [rejected a 4-bit file](other-languages.md#if-the-run-rejects-a-file-at-its-end).
 
 ## Our first checks for Mandarin were wrong
 

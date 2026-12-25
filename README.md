@@ -24,11 +24,12 @@ python recipe.py run --profile 1_7b                # select > cleanup > sets > t
 **What a fresh run gives.** A model that speaks Cantonese when you ask for `chinese`, and Mandarin when you ask for `cmn` or `mandarin`, in the voice that you train. The base's
 other nine languages are left as the training left them. With nothing changed and `VOICE_SOURCE` set, the voice is our `hk_voice_343`. For yours, see
 "Build your own voice" [below](#three-ways-in). At its end the run tests every language of every file it made against the untouched base, and a
-lost one ends it with an error. No person has judged the Mandarin of a new build, and this whole way has not yet been run on a graphics card:
-[what is not proven](docs/other-languages.md#what-is-not-proven).
+lost one ends it with an error. No person has judged the Mandarin of a new build, and this whole way has not yet been run on a graphics card in one go.
+The stages after the training have, once, on another model: [what is not proven](docs/other-languages.md#what-is-not-proven).
 
 **Expect the run to end with an error about the 4-bit file.** In our test of v0.0.6, the 4-bit file was rejected for Japanese and Portuguese, and Italian stayed
-unclear. The 8-bit file passed in all of the base's ten languages. A fresh build is trained and made smaller in the same way, so the same is likely for yours. That error comes last, and nothing is
+unclear. The 8-bit file passed in all of the base's ten languages. In a trial on another model, the 4-bit file was rejected for Japanese and for Cantonese. A fresh build is
+trained and made smaller in the same way, so expect something like it for yours. That error comes last, and nothing is
 lost: both files are finished, and the message says which file was rejected for which language and whether Mandarin and Cantonese passed. For the rejected
 languages use the 8-bit file. [What you can do then, and what our release did](docs/other-languages.md#if-the-run-rejects-a-file-at-its-end).
 
@@ -49,7 +50,7 @@ python recipe.py ready --profile 1_7b              # a table of every file, voic
 run, in order. It also asks whether a person has listened. [How it decides](docs/release-gate.md#is-it-ready).
 
 The training is on Cantonese alone, as v0.0.5's was, and that most likely takes the base's Mandarin away. So `run` gives it back
-[with one more row](docs/other-languages.md), which adds about an hour and a half with the test. For Cantonese alone, set `add = false` under `[language_row]`
+[with one more row](docs/other-languages.md), which adds about two and a quarter hours with the test. For Cantonese alone, set `add = false` under `[language_row]`
 in `recipe.toml`. The run then says that Mandarin is most likely lost.
 
 ## Three ways in
