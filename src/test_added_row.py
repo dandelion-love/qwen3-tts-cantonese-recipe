@@ -563,6 +563,7 @@ class WholeRun(Case):
         cfg["language_row"].update(clips=TINY, lines=LINES, min_free_mib=0)
         cfg["language_row"]["train"].update(steps=6, warmup=2, checkpoint_every=2, batch_size=2, max_opening_loss=100.0)
         prof = cfg["profile"]["v0_0_6"]
+        prof["released"] = ""                                            # both candidates, whichever was released
         prof["run"] = [s for s in prof["run"] if s != "check"]           # it only prints what is installed
         prof["pins"].update(start_sha256="0" * 64, sentences_sha256=rl.sha(rl.body_of(ROWS)),
                             codec_sha256=rp.sha256(cls.cache / gb.CODEC_NAME))
@@ -649,7 +650,7 @@ class WholeRun(Case):
         self.assertIn("the clips are the release's, code for code", self.said)
         self.assertIn("the package builds the model the row was exported into, bit for bit", self.said)
         self.assertEqual(self.said.count("the same, but for row 2087 and its names cmn, mandarin"), 2)
-        self.assertIn("same, as a candidate. v0.0.6 is not released yet", self.said)
+        self.assertIn("same, as a candidate: recipe.toml names no released one", self.said)
         names = json.loads((self.at / "second" / "row" / "model-a" / "config.json").read_text())["talker_config"]["codec_language_id"]
         self.assertEqual((names["cmn"], names["mandarin"], names["chinese"]), (2087, 2087, 2055))
         # The same hashes twice would not show a wrong seed or step, so each row is held against its own run's file.
@@ -726,7 +727,7 @@ class WholeRun(Case):
         # Files that v0.0.5 has as well are right, and that is all.
         for some in ([self.adapter / n for n in rp.WEIGHT_FILES], [codec]):
             said = self.stage("row-verify", "first", None, some)
-            self.assertIn("candidate a and b (nothing is released yet)", said)
+            self.assertIn("candidate a and b (recipe.toml names no released one)", said)
             self.assertEqual(said.count("  also v0.0.5's\n"), len(some))
             self.assertRegex(said.splitlines()[-1], "^right, but this does not show that the row is there: .* also v0.0.5's. Check ")
         with open(codec, "ab") as fh:

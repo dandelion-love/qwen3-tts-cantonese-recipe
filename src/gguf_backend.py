@@ -928,9 +928,9 @@ def language_code(language, gguf_dir: str | Path | None = None) -> str | None:
     asked for: no flag is sent and the renderer writes no language id. A name neither `_LANG_MAP` nor the model has
     raises: it used to be dropped, so a request for Japanese rendered with no language id and nothing said so.
 
-    The model decides about Mandarin and Cantonese. The released models have one Chinese row, zh, which a Cantonese
-    release reads as Cantonese, so `cmn` is refused there. A model that lists Mandarin on a row of its own is asked
-    for it by the name it lists. Any other name a model lists is sent as it is."""
+    The model decides about Mandarin and Cantonese. The models released before v0.0.6 have one Chinese row, zh, which
+    a Cantonese release reads as Cantonese, so `cmn` is refused there. A model that lists Mandarin on a row of its own,
+    as v0.0.6 does, is asked for it by the name it lists. Any other name a model lists is sent as it is."""
     if language is None:
         return None
     name = str(language).strip().lower()

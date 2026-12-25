@@ -1184,7 +1184,7 @@ def stage_row_verify(r: Recipe, files: list[Path] | None = None) -> None:
             raise SystemExit(f"candidate {', '.join(absent)} was not converted: run `recipe.py row-convert --profile {r.profile}`")
     bad = {}
     for n, rows in results.items():
-        print(f"candidate {n}" + (" (the released one)" if n == released else " (nothing is released yet)" if not released else ""))
+        print(f"candidate {n}" + (" (the released one)" if n == released else " (recipe.toml names no released one)" if not released else ""))
         for name, state, got in rows:
             print(f"  {state:12s}  {name:30s} {got}" + ("  also v0.0.5's" if state == "same" and name in rp.ALSO_V005 else ""))
         bad[n] = [name for name, state, _ in rows if state != "same"]
@@ -1196,7 +1196,7 @@ def stage_row_verify(r: Recipe, files: list[Path] | None = None) -> None:
         raise SystemExit("not the same: " + "; ".join(f"candidate {n}: {', '.join(v)}" for n, v in bad.items() if v)
                          + (f"\nthe first step that differs is {first}" if first else ""))
     print(rp.without_the_row([x[0] for v in results.values() for x in v])
-          or "same" + ("" if released else ", as a candidate. v0.0.6 is not released yet"))
+          or "same" + ("" if released else ", as a candidate: recipe.toml names no released one"))
 
 
 # ---------------------------------------------------------------------------------------------------- check, status

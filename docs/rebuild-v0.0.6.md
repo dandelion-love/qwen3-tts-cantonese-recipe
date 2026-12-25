@@ -1,6 +1,8 @@
 # Rebuild v0.0.6
 
-**Not released yet.** Two candidates exist, and their listening checks are not finished. `recipe.toml` holds both, and `released` says which one was chosen. It is empty today.
+**Released on 2026-12-25, from candidate `a`.** `recipe.toml` holds both candidates, and `released` names the chosen one, so the steps below make and check only that one.
+
+**What was listened to.** Before the release, one Cantonese speaker listened to short Mandarin sentences in `hk_voice_343` from the release's own 8-bit files, and accepted the Mandarin. No native Mandarin speaker has judged the accent, and no listener has confirmed that it sounds like the same person as the Cantonese. It may sound like a slightly different one.
 
 v0.0.6 is v0.0.5 with one row more in its table of voices and languages. The row is Mandarin. Nothing else in the model changed.
 
@@ -16,7 +18,7 @@ v0.0.6 is v0.0.5 with one row more in its table of voices and languages. The row
 
 **Not the row itself, today.** Your v0.0.5 and the one the row was trained in differ in about a third of the Cantonese weights, by 0.00195 at most. That is enough for training to end at another row. The last step then says "not the same" and names `row-start` as the reason. That is the expected end, not a fault.
 
-We ran the whole rebuild twice on one RTX 3080 Ti, once each way, from a fresh copy of this repository:
+We ran the whole rebuild twice on one RTX 3080 Ti, once each way, from a fresh copy of this repository. That was before the release, so both candidates were made. In this table and the one further down, "the release's" means our own files, also for `b`, which was not released:
 
 | | From public files only | Started from the release's own v0.0.5 |
 |---|---|---|
@@ -63,8 +65,8 @@ With public files:
 
 What this does not tell you:
 
-- **Nobody has listened to the rebuilt files.** The check finds a row that often misses first characters, speaks the wrong Chinese or can't be read back. A row that loses 2 first characters in 100 passes it about nine times in ten. It does not hear a click or a wrong tone, and it does not say how a row sounds.
-- **It was one rebuild, on one kind of card.** Yours may give a third row, even on the same card, because the first step follows the number of processor threads. The two files checked here have these sha256: `a` is `afa85587384f6b48aa41f5fe2cfb1e6d2b977696bc454374871f0416979e670e`, `b` is `8e215fdffb0ddc78774c5a3931bd2c66b18941f1b58e297be5f34441fcc65460`. Listen to yours before you use it, or wait for the released file.
+- **Nobody has listened to the rebuilt files.** Only the release's own files were listened to. The check finds a row that often misses first characters, speaks the wrong Chinese or can't be read back. A row that loses 2 first characters in 100 passes it about nine times in ten. It does not hear a click or a wrong tone, and it does not say how a row sounds.
+- **It was one rebuild, on one kind of card.** Yours may give a third row, even on the same card, because the first step follows the number of processor threads. The two files checked here have these sha256: `a` is `afa85587384f6b48aa41f5fe2cfb1e6d2b977696bc454374871f0416979e670e`, `b` is `8e215fdffb0ddc78774c5a3931bd2c66b18941f1b58e297be5f34441fcc65460`. Listen to yours before you use it, or use the released file.
 - **Only Mandarin was checked in them,** in short sentences and with the q8_0 files. Cantonese, the other languages and a request that names no language were not.
 
 ## Before you start
@@ -88,13 +90,13 @@ The archive is Common Voice zh-HK 27.0, which you download from the [Mozilla Dat
 
 ```bash
 python recipe.py run --profile v0_0_6 --dry-run        # prints every command and runs nothing
-python recipe.py run --profile v0_0_6                  # 33 and 37 minutes in our two runs
+python recipe.py run --profile v0_0_6                  # 33 and 37 minutes in our two runs, which made both candidates
 ```
 
 - **A stopped run goes on where it was:** give the same command again. Finished steps are skipped, but the last check never is. A run that ended with "not the same" ends that way again.
-- **New settings need a new folder.** A finished step is not made again when you change `recipe.toml` or name another v0.0.5 with `ROW_START`. The run prints a note for it. Give a new `RECIPE_WORK` instead. The note also comes after a change that needs no new run, such as filling in `released`.
+- **New settings need a new folder.** A finished step is not made again when you change `recipe.toml` or name another v0.0.5 with `ROW_START`. The run prints a note for it. Give a new `RECIPE_WORK` instead. The note also comes after a change that needs no new run, such as the one that named the released candidate.
 - **A new run replaces the converted files of an earlier one.** They are the `v0.0.6-*` folders in `~/.qwen-tts-gguf`. To keep them, set `QWEN_TTS_GGUF_CACHE` to another folder first.
-- **If a file in one of the `v0.0.6-*` folders gets damaged,** delete that folder. For `v0.0.6-a`, `v0.0.6-b` and their `-q4_0` folders, run `row-convert` and `row-verify` again. For `v0.0.6-start` and `v0.0.6-base-voice`, run `row-start` first.
+- **If a file in one of the `v0.0.6-*` folders gets damaged,** delete that folder. For `v0.0.6-a` and `v0.0.6-a-q4_0`, run `row-convert` and `row-verify` again. For `v0.0.6-start` and `v0.0.6-base-voice`, run `row-start` first.
 
 ## Step by step
 
@@ -158,7 +160,7 @@ They have the same clips and settings. The seed and the chosen step differ.
 | `a` | 1 | 200 |
 | `b` | 2 | 300 |
 
-[What each of them gave](other-languages.md#what-one-row-gave-the-full-size-v005) in the two recognisers' reading. While `released` is empty, every step makes both, and `row-verify` checks both. When one is released, set `released = "a"` or `"b"` in `[profile.v0_0_6]`. Then only that one is made, and only that one passes.
+[What each of them gave](other-languages.md#what-one-row-gave-the-full-size-v005) in the two recognisers' reading. `a` was released, so `[profile.v0_0_6]` says `released = "a"`: only `a` is made, and only `a`'s files pass `row-verify`.
 
 ## What was checked
 
