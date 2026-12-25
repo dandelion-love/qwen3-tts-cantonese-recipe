@@ -402,6 +402,7 @@ TRIALS = (  # what is made up, the settings of _made_up, and the word that must 
     ("a build that lost 0.12 of every sentence", {"loss": 0.12}, (VETO,)),
     ("a build that lost exactly the margin", {"loss": 0.05}, (NOT_SHOWN, VETO)),
     ("a build that lost 0.04, with much spread", {"loss": 0.04, "spread": 0.1}, (NOT_SHOWN,)),
+    ("a build that lost 0.06, with much spread", {"loss": 0.06, "spread": 0.1}, (NOT_SHOWN,)),
     ("one clip in three failed", {"failed": 8}, (VETO,)),
     ("one clip in six failed", {"failed": 4}, (NOT_SHOWN,)),
     ("Mandarin spoken as Cantonese, every word right", {"as_asked": 0.0}, (VETO,)),

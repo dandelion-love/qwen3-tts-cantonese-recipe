@@ -4,7 +4,7 @@
 voice, and recognisers write down what they hear. src/language_rule.py turns their errors into one word for each language.
 
     python recipe.py languages                   the whole check, with recipe.toml's paths and numbers
-    python src/test_language_check.py            the same code on made-up models: no card, no download, seconds
+    python src/test_language_check.py            the same code on made-up models: no card, no download, about two minutes
 
 WHAT IT RUNS, in this order:
 
@@ -414,9 +414,7 @@ class Check:
                 if line in self.by and take.isdigit() and (c := self.clip(who, line, int(take))):
                     clips.append(c)
             for p in sorted((self.out / "cut" / who).glob("*.json")):
-                c = json.loads(p.read_text(encoding="utf-8"))
-                if c["of"] == self.sound(c["whole"]):
-                    clips.append({**c, "who": who, "key": f"cut/{who}/{p.stem}"})
+                clips.append({**json.loads(p.read_text(encoding="utf-8")), "who": who, "key": f"cut/{who}/{p.stem}"})
         heard = {r: {k: x["heard"] for k, x in self.readings(r).items()} for r in RECOGNISERS}
         cantonese = {k: x["cantonese"] for k, x in self.readings("sensevoice").items()}
         t, self.cut_rows, self.neighbour = score(self.lines, clips, heard, cantonese, self.limits, self.rule)

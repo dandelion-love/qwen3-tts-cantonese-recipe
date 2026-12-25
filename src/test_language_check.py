@@ -222,6 +222,7 @@ class Text(Case):
         self.assertIsNone(lt.kana_alone(text, text, "japanese"))
         self.assertIsNone(lt.kana_alone("他看书", "たた", "mandarin"))
         self.assertGreater(lt.kana_alone(text, "さかなをたべましたか", "japanese"), RULE["kana"]["own_missing"])
+        self.assertEqual(lt.kana_alone(text, kana * 3, "japanese"), 1.0, "its own kana are all there, and so is much that nobody wrote")
         clip = {"kana_alone": {"whisper": 0.0}, "error": {"qwen": 0.0, "whisper": 0.4}}
         self.assertTrue(lr.left_out(clip, "whisper", RULE))
         self.assertFalse(lr.left_out(clip, "qwen", RULE))
@@ -263,6 +264,57 @@ class Rule(Case):
             self.assertEqual((got["word"], got.get("unmeasured")), (lr.NOT_SHOWN, True), who)
         self.assertEqual(lr.one_language(t, "german", "build", {"the base": "other"}, c)["word"], lr.NOT_SHOWN)
 
+    def test_a_clip_that_nobody_asked_about_its_chinese_is_never_a_pass(self):
+        t, c = lr._made_up(RULE)
+        t.clip_of[("build", "mandarin-7", 0)]["cantonese"] = None
+        got = lr.one_language(t, "mandarin", "build", {"the base": "other"}, c)
+        self.assertEqual((got["word"], got.get("unmeasured")), (lr.NOT_SHOWN, True))
+        self.assertIn("1 of 24 mandarin clips were not checked", got["why"])
+        t, c = lr._made_up(RULE)
+        t.clip_of[(lr.PEOPLE, "cantonese-7", 0)]["cantonese"] = None
+        got = lr.one_language(t, "mandarin", "build", {"the base": "other"}, c)
+        self.assertEqual((got["word"], got.get("unmeasured")), (lr.NOT_SHOWN, True))
+        self.assertIn("did not read 1 of 24 recordings of people who speak cantonese", got["why"])
+
+    def test_sentences_that_could_not_be_scored(self):
+        t, c = lr._made_up(RULE)
+        for i in range(8):                              # what one recogniser wrote of them says nothing, and the other heard them well
+            t.clip_of[("build", f"mandarin-{i}", 0)].update(error={"qwen": 0.0, "whisper": 0.4}, kana_alone={"whisper": 0.0})
+        got = lr.one_language(t, "mandarin", "build", {"the base": "other"}, c)
+        self.assertEqual((got["word"], got["against"]["the base"]["numbers"]["whisper"]["n"]), (lr.NOT_SHOWN, 16))
+        self.assertIn("only 16 of 24 sentences could be scored with whisper", got["why"])
+
+    def test_a_base_whose_own_clips_fail(self):
+        t, c = lr._made_up(RULE, loss=0.12)
+        for i in range(4):
+            t.clip_of[("other", f"mandarin-{i}", 0)]["failed"] = True
+        got = lr.one_language(t, "mandarin", "build", {"the base": "other"}, c)
+        self.assertEqual(got["word"], lr.NOT_SHOWN)
+        self.assertIn("it does not read mandarin well itself: 4 of 24 clips failed", got["why"])
+
+    def test_a_base_that_differs_from_itself(self):
+        """Two clips of 48 sentences. The build's errors are the base's own, so only the base can be what is wrong."""
+        def word(first, second):
+            lines = [{"id": str(i), "language": "english", "look": 1 + i // 24} for i in range(48)]
+            both = lambda e: dict.fromkeys(lr.RECOGNISERS, e)  # noqa: E731
+            clips = [{"who": lr.PEOPLE, "line": x["id"], "take": 0, "failed": False, "error": both(0.0)} for x in lines]
+            clips += [{"who": who, "line": x["id"], "take": k, "failed": False, "sound": f"{who}{x['id']}{k}", "error": both((first, second)[k](int(x["id"])))}
+                      for who in ("build", "other") for x in lines for k in (0, 1)]
+            c = {"neighbour": {"english": both(0.9)}, "cut": {"english": [{"whole": both(0.0), "cut": both(0.2)}] * 8}, "reader": {"base": "other", "first": None}}
+            r = lr.compare(lr.Scores(lines, clips, RULE), "english", "build", "other", 2, c, "the base")
+            return r["word"], r["why"]
+        never = lambda i: 0.0  # noqa: E731
+        self.assertEqual(word(never, never)[0], lr.PASS)
+        self.assertEqual(word(lambda i: 0.04 if i < 24 else 0.14, never), (lr.NOT_SHOWN, "the base reads as changed against itself"))
+        self.assertEqual(word(lambda i: float(i in (0, 26, 34, 42)), never), (lr.NOT_SHOWN, "the base differs too much from itself"))
+
+    def test_a_failed_clip_counts_as_failed_and_not_as_an_error_too(self):
+        t, c = lr._made_up(RULE, failed=1)
+        t.clip_of[("build", "mandarin-0", 0)]["error"] = dict.fromkeys(lr.RECOGNISERS, 1.0)
+        got = lr.one_language(t, "mandarin", "build", {"the base": "other"}, c)
+        n = got["against"]["the base"]["numbers"]
+        self.assertEqual((got["word"], n["more_failed"], n["qwen"]["n"]), (lr.PASS, 1, 23))
+
     def test_a_check_that_fails_its_trial_gives_no_veto_either(self):
         self.assertEqual(self.answer(loss=0.12)["word"], lr.VETO)
         _, c = lr._made_up(RULE)
@@ -296,6 +348,16 @@ class Rule(Case):
         self.assertEqual(lr.for_the_file(fine, {**count, "over": False}, 5), fine)
         held = lr.for_the_file(fine, {**count, "not_measured": ["german"]}, 5)
         self.assertEqual({a["word"] for a in held.values()}, {lr.NOT_SHOWN})
+
+    def test_a_clip_that_one_recogniser_has_not_read_is_missing(self):
+        lines = [{"id": "a", "language": "english", "look": 1, "text": "the old man sat", "person_speech_s": 2.0}]
+        clips = [{"key": "w/a-0", "who": "w", "line": "a", "take": 0, "raw_s": 2.2, "speech_s": 2.0, "sound": "x"}]
+        both = {r: {"people/a": "the old man sat", "w/a-0": "the old man"} for r in lr.RECOGNISERS}
+        t, _, _ = lc.score(lines, clips, both, {}, {"english": 9.0}, RULE)
+        self.assertEqual(t.get("w", "a", 0)["error"], {"qwen": 0.25, "whisper": 0.25})
+        t, _, _ = lc.score(lines, clips, {**both, "whisper": {}}, {}, {"english": 9.0}, RULE)
+        self.assertRaises(lr.Missing, t.get, "w", "a", 0)
+        self.assertRaises(lr.Missing, t.get, lr.PEOPLE, "a", 0)
 
     def test_when_a_clip_failed(self):
         clip = lambda raw, speech: lr.failure({"raw_s": raw, "speech_s": speech}, 4.0, 30.0, 0.08, RULE)  # noqa: E731
@@ -381,12 +443,14 @@ class Lines(Case):
         self.assertEqual(got[0]["languages"]["english"]["left_out"], {"it has a number": 1})
         again, _ = silent(ll.prepare, self.tmp / "a", WINDOWS, self.tmp / "x")
         self.assertEqual(again, got[0])
-        other, _ = silent(ll.prepare, self.tmp / "c", {**WINDOWS, "order_word": "another"}, self.tmp / "x")
-        self.assertNotEqual(other["sha256"], got[0]["sha256"])
+        other, _ = silent(ll.prepare, self.tmp / "a", {**WINDOWS, "order_word": "another"}, self.tmp / "x")
+        self.assertNotEqual(other["sha256"], got[0]["sha256"], "another word, another list, in the same folder too")
 
     def test_one_look_and_none(self):
         got, _ = silent(ll.prepare, self.tmp / "a", WINDOWS, fleurs(self.tmp / "x", ["english"], 30))
         self.assertEqual((got["languages"]["english"]["chosen"], got["languages"]["english"]["looks"]), (24, 1))
+        chosen = {x["text"] for x in ll.load(self.tmp / "a")[0]}
+        self.assertTrue(chosen - set(sentences("english", 24)), "not simply the first ones of the file")
         got, _ = silent(ll.prepare, self.tmp / "b", WINDOWS, fleurs(self.tmp / "y", ["english"], 20))
         self.assertEqual((got["languages"]["english"]["looks"], got["languages"]["english"]["why"]), (0, "20 fitting sentences, and 24 are needed"))
 
@@ -498,6 +562,12 @@ class Whole(Case):
         text = (self.out / "result.json").read_text(encoding="utf-8")
         self.assertFalse(any(s in text for x in self.ALL for s in sentences(x)), "a result holds no sentence")
 
+    def test_a_name_that_nobody_explained_has_a_word_too(self):
+        self.file("more.gguf", {**BASE_LIST, "cmn": 2087, "thai": 2099}, drops=fine, spoken=says)
+        (got,), res = self.words("more.gguf")
+        self.assertEqual((got["thai"], got["english"]), (lr.NOT_SHOWN, lr.PASS))
+        self.assertIn("does not say which language", res["tests"][0]["languages"]["thai"]["why"])
+
     def test_a_build_that_lost_its_mandarin_is_rejected_for_it_and_only_there(self):
         self.file("lost.gguf", BASE_LIST, drops=fine, spoken=says)      # `chinese` is Cantonese, and it has no name for Mandarin
         (got,), res = self.words("lost.gguf")
@@ -524,6 +594,15 @@ class Whole(Case):
         (got,), res = self.words("mute.gguf")
         self.assertEqual((got["english"], got["japanese"]), (lr.VETO, lr.PASS))
         self.assertIn("8 more of its clips failed", res["tests"][0]["languages"]["english"]["why"])
+
+    def test_a_4_bit_file_that_fails_a_little_everywhere(self):
+        # Two clips of each language: every language alone allows that.
+        self.file("small.gguf", {**BASE_LIST, "cmn": 2087}, drops=fine, spoken=says, silent=lambda x, i, t: x != "cantonese" and i % 48 in (3, 9))
+        (eight, four), res = self.words("good.gguf", ("small.gguf", "good.gguf"))
+        self.assertEqual(({eight[x] for x in self.ALL}, {four[x] for x in self.ALL}), ({lr.PASS}, {lr.VETO}))
+        self.assertIn("6 more of its first clips failed", res["tests"][1]["languages"]["english"]["why"])
+        (alone,), _ = self.words("small.gguf")
+        self.assertEqual({alone[x] for x in self.ALL}, {lr.PASS}, "without its 8-bit file each language stands alone")
 
     def test_the_4_bit_file_is_held_against_its_8_bit_file_too(self):
         self.file("small.gguf", {**BASE_LIST, "cmn": 2087}, drops=lost("english", words=2), spoken=says)
@@ -598,6 +677,45 @@ class Whole(Case):
         self.assertEqual([c[2] for c in self.world.calls if c[0] == "clip"], [a.stem.rpartition("-")[0]])
         self.assertEqual([c for c in self.world.calls if c[0] in lr.RECOGNISERS], [], "the clip is the same as before, and so is what was read of it")
 
+    def test_another_sound_is_read_again(self):
+        self.words("good.gguf")
+        who, = [d for d in (self.out / "clips").iterdir() if d.name.startswith(lc.sha_big(self.tmp / "good.gguf")[:12])]
+        a, b = sorted(who.glob("en-*.flac"))[:2]
+        a.write_bytes(b.read_bytes())
+        rec = json.loads(a.with_suffix(".json").read_text(encoding="utf-8"))
+        a.with_suffix(".json").write_text(json.dumps({**rec, "sound": row_clips.sha_file(a)}), encoding="utf-8")
+        self.world.calls.clear()
+        self.words("good.gguf")
+        self.assertEqual(self.world.calls, [("qwen", 1), ("whisper", 1)], "what was heard belongs to the sound that it was heard in")
+
+    def test_a_part_gets_the_card_only_when_it_needs_it(self):
+        import card_memory
+        started, asked, m = [], [], lc.Machine(self.out, min_free_mib=8000)
+        run = lambda cmd, env: started.append((cmd[2], (env or {}).get("CUDA_VISIBLE_DEVICES", "the card"))) or types.SimpleNamespace(returncode=len(started) // 3)  # noqa: E731
+        with mock.patch.object(lc.subprocess, "run", run), mock.patch.object(card_memory, "check_floor", lambda mib, name: asked.append((mib, name))):
+            m.qwen([], self.out / "x.jsonl")
+            m.sensevoice([], self.out / "x.jsonl")
+            self.refused("whisper stopped with exit 1", m.whisper, [], self.out / "x.jsonl")
+        self.assertEqual(started, [("qwen", "the card"), ("sensevoice", ""), ("whisper", "the card")])
+        self.assertEqual(asked, [(8000, "[languages].min_free_mib")] * 2)
+
+    def test_a_clip_that_was_asked_for_otherwise_is_made_again(self):
+        self.words("good.gguf")
+        made = sum(c[0] == "clip" for c in self.world.calls)
+        self.world.calls.clear()
+        self.words("good.gguf", rule={**RULE, "limit_times": 4})
+        self.assertEqual(sum(c[0] == "clip" for c in self.world.calls), made, "another limit, other clips")
+
+    def test_a_file_that_changes_during_the_run(self):
+        real = StandIn.render
+
+        def late(machine, model, jobs):
+            if model["what"] == "good.gguf":
+                self.file("good.gguf", {**BASE_LIST, "cmn": 2087}, "retrained", drops=fine, spoken=says)
+            real(machine, model, jobs)
+        with mock.patch.object(StandIn, "render", late):
+            self.refused("clips of good.gguf were not rendered", self.check, "good.gguf")
+
     def test_what_is_refused(self):
         self.refused("there is no model file", self.check, "nothing.gguf")
         self.world.models["good.gguf"]["voices"] = ["another"]
@@ -661,6 +779,7 @@ class Stage(Whole):
         self.assertIn("BASELINE_GGUF is not set", self.stage("good.gguf", baseline_gguf=""))
         r = self.recipe()
         r.cfg["languages"]["rule"] = {**RULE, "spoken_veto": -1.0, "spoken_pass": 0.0}
+        r.run = lambda *a: self.fail("nothing may start before the rule has passed its own trial")
         self.refused("does not pass its own trial", recipe.stage_languages, r, [self.tmp / "good.gguf"])
 
 

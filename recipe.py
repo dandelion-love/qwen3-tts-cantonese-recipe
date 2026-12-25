@@ -798,7 +798,7 @@ def stage_languages(r: Recipe, files: list[Path] | None = None, q8: Path | None 
     tests = made_files(r)
     if files:                                           # the files you name; --q8 is the 8-bit file that the others were made from
         voices = tests[0]["voices"]
-        tests = [{"file": f.name, "talker": str(f), "made_from": str(q8) if q8 and f != q8 else None, "voices": voices} for f in files]
+        tests = [{"file": f.name, "talker": str(f), "made_from": str(q8) if q8 and f.resolve() != q8.resolve() else None, "voices": voices} for f in files]
     if gone := [t["talker"] for t in tests if not r.dry and not Path(t["talker"]).is_file()]:
         raise SystemExit(f"no model file at {', '.join(gone)}: run the stage that converts it, or name your files with --files")
     voices = tests[0]["voices"]
