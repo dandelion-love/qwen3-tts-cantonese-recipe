@@ -152,6 +152,17 @@ python recipe.py endings --files MY-q4_0.gguf --q8 MY-q8_0.gguf       # a 4-bit 
 - **Where it goes.** Clips and readings lie in `$RECIPE_WORK/endings`. The command goes on where it was stopped. A rebuilt file is rendered again.
 - **Time.** Our own run of the same steps, two files with both looks, took 93 minutes on a 12 GB RTX 3080 Ti.
 
+## When a test cannot tell
+
+`languages` and `endings` first try themselves on clips with a known answer. If one comes out wrong, the result is "not shown". The same command then gives the same answer again, because the sentences and the starting numbers are fixed. The reason is in the table:
+
+- **A model or a recording is missing:** set `BASELINE_GGUF`, or download what is named, and run the test again.
+- **A known answer came out wrong in `languages`:** let it read other sentences. Change `order_word` in `[languages.sentences]`, or give your own in `LANGUAGE_LINES`. Every language is then read again.
+- **A known answer came out wrong in `endings`:** give it other long texts in `EVAL_PROSE`, or more of them.
+- **The clips differ too much to say:** more sentences may help. Below 48 in a language there is no second look.
+
+Do this because a known answer was wrong, not because you did not like the result. The record keeps every earlier word, and `ready` shows an earlier rejection.
+
 ## The listen: `recipe.py pages` and `recipe.py listened`
 
 `pages` builds one page for the 8-bit file, the 4-bit file and v0.0.1, and one more page for each further voice. Send `page.html` to the listener. Keep `key.json` to yourself.
@@ -168,6 +179,8 @@ python recipe.py listened --reject hk_voice_343-q4_0 --why "<why>"              
 
 ## Is it ready? `recipe.py ready`
 
+Set the same paths as for the tests (`EVAL_LINES`, `EVAL_PROSE`). Without them `ready` cannot tell whether the texts have changed, and it says "stale".
+
 [What each result means](release-gate.md#is-it-ready). It takes a few seconds, most of them for hashing the files. The table also goes to `$RECIPE_WORK/records/ready.json`.
 
 ```bash
@@ -179,7 +192,7 @@ python recipe.py ready --files MY-q8_0.gguf MY-q4_0.gguf --q8 MY-q8_0.gguf     #
 
 ### The record that a test leaves
 
-Every test writes one JSON file for each model file and voice: `$RECIPE_WORK/records/tests/<test>--<file>--<voice>.json`. `languages`, `endings`, `gate` and `listened` do. It names the model file by its sha256, the word of the whole test and of each part, what a person set aside, what was compared, and a hash of the material and of the rule. So a record cannot be taken for another file's, and it is stale once the rule or the sentences change. `src/verdicts.py` says what each field is.
+Every test writes one JSON file for each model file and voice: `$RECIPE_WORK/records/tests/<test>--<file>--<voice>.json`. `languages`, `endings`, `gate` and `listened` do. It names the model file by its sha256, the word of the whole test and of each part, what a person set aside, what was compared, and a hash of the material and of the rule. So a record cannot be taken for another file's by mistake, and it is stale once the rule or the sentences change. The records are plain files: nothing stops somebody who edits them. `src/verdicts.py` says what each field is.
 
 ## Render languages
 

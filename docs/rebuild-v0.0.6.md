@@ -98,6 +98,14 @@ python recipe.py run --profile v0_0_6                  # 33 and 37 minutes in ou
 - **A new run replaces the converted files of an earlier one.** They are the `v0.0.6-*` folders in `~/.qwen-tts-gguf`. To keep them, set `QWEN_TTS_GGUF_CACHE` to another folder first.
 - **If a file in one of the `v0.0.6-*` folders gets damaged,** delete that folder. For `v0.0.6-a` and `v0.0.6-a-q4_0`, run `row-convert` and `row-verify` again. For `v0.0.6-start` and `v0.0.6-base-voice`, run `row-start` first.
 
+### Before you publish a rebuild
+
+`run` ends by pointing to `python recipe.py ready --profile v0_0_6`, which asks for [four results](release-gate.md#is-it-ready): `gate`, `endings`, `languages` and a listen. We have not run them on a rebuild.
+
+- **`languages`, `endings` and the listen** need no more than the paths in [Commands](commands.md#every-language-recipepy-languages).
+- **`gate` needs the donor's clips,** the collection `spk` in `$RECIPE_WORK/canto-store`, because it compares the tones with them. The steps of this profile do not make it. `select` and `cleanup` do, from the [paths of the full recipe](rebuild-v0.0.5.md).
+- **Without those clips, set `gate` aside.** The rebuild adds a Mandarin row, and `gate` reads Cantonese only. If you publish it, write down that you did not run `gate`, and why, in [`[[set_aside]]`](release-gate.md#is-it-ready) of `recipe.toml`.
+
 ## Step by step
 
 Each step is one command: `python recipe.py STEP --profile v0_0_6`. Each writes `$RECIPE_WORK/records/STEP.json`.

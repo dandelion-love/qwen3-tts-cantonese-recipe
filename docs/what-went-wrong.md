@@ -51,7 +51,7 @@ The most costly mistake comes first. "The base" is Qwen's public model, before o
 - **How we found out.** We looked at where in the sentence the errors were.
 - **Why we missed it.** Our rule looked at the average error and at the language of the whole clip. One wrong first character hardly moves either.
 - **What fixed it.** The same clips, left whole: 0 of 120. How the cut does its harm is not known.
-- **In your build:** give `trainer/train_language_rows.py` the options `--opening_frames 2 --max_opening_loss 3`, and your held-out clips with `--dev_jsonl`. It then refuses to start when the clips are cut like these.
+- **In your build:** give `trainer/train_language_rows.py` the options `--opening_frames 2 --max_opening_loss 3`, and your held-out clips with `--dev_jsonl`. It then refuses to start when the clips are cut like these. These options are the guard. `recipe.py languages` does not count lost first characters, and `recipe.py ready` does not ask for such a count.
 
 ## You cannot rebuild our exact Mandarin
 
