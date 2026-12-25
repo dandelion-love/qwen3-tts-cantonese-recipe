@@ -2,7 +2,7 @@
 
 **Released on 2026-12-25, from candidate `a`.** `recipe.toml` holds both candidates, and `released` names the chosen one, so the steps below make and check only that one.
 
-**What was listened to.** Before the release, one Cantonese speaker listened to short Mandarin sentences in `hk_voice_343` from the release's own 8-bit files, and accepted the Mandarin. No native Mandarin speaker has judged the accent, and no listener has confirmed that it sounds like the same person as the Cantonese.
+**What was listened to.** Before the release, one Cantonese speaker listened to short Mandarin sentences in `hk_voice_343` from the release's own 8-bit files, and accepted the Mandarin. No native Mandarin speaker has judged the accent, and no listener has confirmed that it sounds like the same person as the Cantonese. It may sound like a slightly different one.
 
 v0.0.6 is v0.0.5 with one row more in its table of voices and languages. The row is Mandarin. Nothing else in the model changed.
 
