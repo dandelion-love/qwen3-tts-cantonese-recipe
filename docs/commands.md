@@ -1,6 +1,6 @@
 # Commands, in order
 
-Everything runs on Linux or WSL with a CUDA card (the reference machine: a 12 GB RTX 3080 Ti; the language phase took about two hours). Set the paths, then run each stage and read its record before the next.
+Everything runs on Linux or WSL with a CUDA card (the reference machine: a 12 GB RTX 3080 Ti; the language phase takes 7 hours or more there). Set the paths, then run each stage and read its record before the next.
 
 ```bash
 pip install -r requirements.txt
@@ -15,7 +15,8 @@ export CV_ZHHK_MDC_ARCHIVE=~/datasets/mdc/common-voice-scripted-speech-27-0-chin
 export DONOR_IDS=~/private/donor-ids.txt           # the donor's Common Voice pseudonym; never in this repository
 export LANG_SELECTED_DIR=~/datasets/cv-lang-v22    # or: a set already selected (audio/ + transcripts.tsv): no selector
 export SPEAKER_SELECTED_DIR=~/datasets/cv-voice6   #     is run for it, only ingest (see above)
-export VOICE_SOURCE=~/models/release-merged        # a merged checkpoint carrying the chosen rows 3000 and 3001
+export VOICE_SOURCE=~/models/release-merged        # a merged checkpoint carrying the chosen rows 3000 and 3001; leave
+                                                   #     it unset for your own voice, and set [bake].voice_audio
 export BASELINE_GGUF=~/.qwen-tts-gguf/v0.0.1       # v0.0.1 converted to GGUF
 export EVAL_LINES=~/eval/held-out-lines.jsonl      # {"digest", "text"} per line, 200 lines
 export EVAL_PROSE=~/eval/prose                     # <id>.txt: title, blank line, paragraphs; plus about.json
@@ -80,7 +81,9 @@ and `published` tables.
   stage that ran with another `recipe.toml`. The first stage that fails stops the run, which prints that stage's log.
 - **Convert.** It writes the q8_0 talker. With `[convert].q4_0 = true` it also writes a Q4_0 talker from the q8_0
   file, using the vendored `scripts/cp_requant.py`. Only the transformer blocks' linear weights become Q4_0; heads,
-  embeddings and norms stay q8_0. It then writes `SHA256SUMS` beside them.
+  embeddings and norms stay q8_0. It then writes `SHA256SUMS` beside them. The 4-bit file
+  [loses more endings than the 8-bit one](what-went-wrong.md#the-4-bit-file-came-out-too-early). `render` accepts one
+  talker in a folder, so after `verify` move the 4-bit file to a folder of its own.
 - **Verify.** It compares `SHA256SUMS` with `[profile.NAME.release]` and reports each file as match, MISMATCH,
   missing or not recorded. On a mismatch, it compares each stage's recorded output digest with
   `[profile.NAME.stages]` and names the first stage that differs. `records/verify.json` holds every stage's digest,
@@ -106,7 +109,8 @@ The other stages have not been timed one by one.
 `src/gguf_backend.py` takes each of the ten languages Qwen3-TTS has an id for, by name or code, as `--language` on its
 command line and as `language=` in `render()`: Chinese `zh`, English
 `en`, Japanese `ja`, Korean `ko`, German `de`, French `fr`, Russian `ru`, Spanish `es`, Italian `it`, Portuguese `pt`.
-`chinese`, `cantonese`, `zh` and `yue` all send `zh`, which v0.0.5 reads as Cantonese. A model can name more languages in
+`chinese`, `cantonese`, `zh` and `yue` all send `zh`, which v0.0.5 and v0.0.6 read as Cantonese. The names `cantonese`
+and `yue` are this program's own: neither model lists them, so ask another program for `chinese`. A model can name more languages in
 its config's `codec_language_id`, and each is asked for by that name. `cmn` and `mandarin` are taken only by a model with
 Mandarin on a different row from Cantonese; v0.0.5 has none, so it refuses them. Any other name is refused with the list.
 Accepting a name says nothing about how well a checkpoint speaks that language. `python src/test_gguf_language.py` checks

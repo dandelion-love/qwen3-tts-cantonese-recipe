@@ -206,8 +206,9 @@ key = "recipe-h1"                          # the GGUF cache key (qwen-talker-<ke
 quant = "q8_0"
 q4_0 = true                                # also qwen-talker-<key>-q4_0.gguf: Q4_0 on the transformer blocks' linear
                                            # weights only, made from the q8_0 file by scripts/cp_requant.py; heads,
-                                           # embeddings and norms stay q8_0. The 1.7B release ships it as the default
-                                           # talker. Off on a 0.6B build: there an ASR check found it dropping text.
+                                           # embeddings and norms stay q8_0. It loses more sentence endings than q8_0
+                                           # (docs/what-went-wrong.md). Set false on a 0.6B build: nothing here does it
+                                           # for you, and an ASR check found it dropping text there.
 
 # ---------------------------------------------------------------------------------------------------- 7. evaluation
 [eval]
@@ -217,7 +218,8 @@ baseline_name = "V1"
 baseline_speaker = "hk_cantonese_speaker"  # v0.0.1's baked voice
 draws = 2                                  # 200 lines x 2 draws = 400 clips per voice, as in the lab
 expect_lines = 200
-chunk_hi = 45                              # long-prose chunk ceiling: 70 skipped whole clauses, 45 and 26 did not
+chunk_hi = 45                              # long-prose chunk ceiling: 70 skipped whole clauses, 45 and 26 did not; over
+                                           # 35, a chunk can still lose its last words (docs/what-went-wrong.md)
 seed_salt = ""                             # the default seeds every earlier read used
 templates = "spk"                          # tone templates (tonefit) and speaker similarity: the donor's raw clips
 
@@ -332,7 +334,8 @@ max_opening_loss = 3.0                     # this unlikely: cut clips scored 22.
 [profile.1_7b]
 # This file's recipe on the 1.7B base: v0.0.5's training with the register filter removed from the language data.
 # Its release hashes are not recorded yet: no build of this exact recipe has been published. To rebuild v0.0.5
-# itself, check out the tag v0.0.5 (docs/rebuild-v0.0.5.md).
+# itself, check out the tag v0.0.5 (docs/rebuild-v0.0.5.md). It trains on Cantonese alone, as v0.0.5 did, so it most
+# likely loses the base's Mandarin (docs/what-went-wrong.md).
 
 [profile.1_7b.pins]
 base_model_revision = "fd4b254389122332181a7c3db7f27e918eec64e3"   # Qwen/Qwen3-TTS-12Hz-1.7B-Base

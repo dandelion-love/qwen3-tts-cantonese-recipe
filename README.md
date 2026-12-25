@@ -7,6 +7,8 @@ The recipe that builds **[hk-cantonese-cc0](https://huggingface.co/jmtl/hk-canto
 | **v0.0.5** (2026-10-25) | [adapter](https://huggingface.co/jmtl/hk-cantonese-cc0-qwen3-tts) · [GGUF](https://huggingface.co/jmtl/hk-cantonese-cc0-qwen3-tts-GGUF) (tag `v0.0.5` on both) | tag `v0.0.5`, `recipe.toml` with `seed = 2` |
 | **v0.0.6** (2026-12-25) | [adapter](https://huggingface.co/jmtl/hk-cantonese-cc0-qwen3-tts) · [GGUF](https://huggingface.co/jmtl/hk-cantonese-cc0-qwen3-tts-GGUF) (tag `v0.0.6` on both) | tag `v0.0.6`, `recipe.toml` with `released = "a"` |
 
+v0.0.6 adds Mandarin, under the name `cmn`, because our training for v0.0.5 had lost it and we noticed only after the release: [what went wrong](docs/what-went-wrong.md).
+
 ## Quick start: one command
 
 Set the paths ([docs/commands.md](docs/commands.md) lists them and the models to fetch), then:
@@ -24,6 +26,10 @@ from it, and a `SHA256SUMS`, then `verify` compares them with the profile's reco
 after the last finished stage; a failing stage stops the run and names its log. The stages one by one, with their
 times, are in [docs/commands.md](docs/commands.md).
 
+`run` builds the files and does not test how they speak. Run `render`, `gate`, `card` and `pages` after it. This
+profile trains on Cantonese alone, as v0.0.5 did, so the model most likely loses its Mandarin:
+[check that first](docs/what-went-wrong.md#mandarin-was-lost).
+
 ## Three ways in
 
 ![Use the voice, rebuild v0.0.5, or build your own voice](docs/images/three-doors.svg)
@@ -32,16 +38,17 @@ times, are in [docs/commands.md](docs/commands.md).
 
 **Rebuild v0.0.5.** Check out the tag `v0.0.5` and follow [docs/rebuild-v0.0.5.md](docs/rebuild-v0.0.5.md). Seeded training is bit-exact on the same inputs; the talker md5 to match is `672040405ec852babf6accc15d82f81a`. About 8 hours end to end on an RTX 3080 Ti.
 
-**Build your own voice.** The recipe also builds on the 0.6B base, including full fine-tuning on a 12 GB card. See [docs/building-on-0.6b.md](docs/building-on-0.6b.md).
+**Build your own voice.** The recipe also builds on the 0.6B base, including full fine-tuning on a 12 GB card. See [docs/building-on-0.6b.md](docs/building-on-0.6b.md). On the 1.7B base, leave `VOICE_SOURCE` unset and name clips for every voice in `[bake].voice_audio`; otherwise the bake copies our voice over yours.
 
 ## Where to go next
 
+- [What went wrong](docs/what-went-wrong.md): our mistakes, how we found them, and what to check in your own build.
 - [The recipe in detail](docs/recipe-detail.md): the eight stages, why each piece is there, and why language data is not register-filtered.
 - [Rebuild v0.0.5](docs/rebuild-v0.0.5.md): what reproduces exactly, the steps in order, and the released voice on the untouched base.
 - [Rebuild v0.0.6](docs/rebuild-v0.0.6.md): v0.0.5 with a Mandarin row, step by step.
 - [Where the data starts](docs/data-provenance.md): the three sets, and what can and cannot be re-selected.
 - [Commands, in order](docs/commands.md): every stage, the model downloads, and what each stage records.
-- [The release gate](docs/release-gate.md): the tests a candidate must pass, and the owner's listen.
+- [The release gate](docs/release-gate.md): the tests a candidate must pass, in Cantonese only, and the owner's listen.
 - [Measuring](docs/measuring.md): scoring saved checkpoints, and the story render checks.
 - [Building on the 0.6B base](docs/building-on-0.6b.md): the 0.6B build, and full fine-tuning on a 12 GB card.
 - [Keeping the other languages](docs/other-languages.md): training each language under its own id, off by default.
