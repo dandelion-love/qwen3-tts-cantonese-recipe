@@ -184,10 +184,10 @@ class Fake(ch.Machine):
 
 
 class Whole(Case):
-    def choice(self, texts=TEXTS, deaf=False, out="out", **how):
+    def choice(self, texts=TEXTS, deaf=False, out="out", build="", **how):
         files = {"base": self.dir / "base.gguf", "before": self.dir / "before.gguf", **{n: self.dir / f"s{n}.gguf" for n in (100, 200, 300)}}
         for w, f in files.items():
-            f.write_text(str(w))
+            f.write_text(f"{w}{build if w == 200 else ''}")
         self.machine = type("Mine", (Fake,), {"how": {"base.gguf": {"base": True, **how.pop("base", {})}, **{f"{k}.gguf": v for k, v in how.items()}},
                                               "deaf": deaf, "calls": []})
         return ch.Choice(self.dir / out, texts, files, "v", "cmn", RULE, CLIPS, machine=self.machine(self.dir / out))
@@ -233,12 +233,7 @@ class Whole(Case):
         self.assertEqual(sum(n for part, n in self.machine.calls if part == "render"), 160 + 12 - 65)
         self.go()
         self.assertEqual(self.machine.calls, [])
-        (self.dir / "s200.gguf").write_text("x")
-        c = self.choice()
-        (self.dir / "s200.gguf").write_text("another build")
-        c.sha[200] = lc.sha_big(self.dir / "s200.gguf")
-        with contextlib.redirect_stdout(io.StringIO()):
-            c.go()
+        self.go(build="another build under the same name")
         self.assertEqual([n for part, n in self.machine.calls if part == "render"], [40])
 
 

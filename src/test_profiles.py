@@ -67,6 +67,14 @@ class Profiles(unittest.TestCase):
                     self.assertIn(f"trainer/{trainer}".replace("/", os.sep), r.stdout)
                 self.assertIn("cp_requant.py", r.stdout)
 
+    def test_a_fresh_build_uses_no_list_and_no_hash_of_ours(self):
+        out = run("run", "--profile", "1_7b", "--dry-run").stdout.partition("=== row-start")[2]
+        self.assertIn("--release '{}'", out)
+        self.assertIn("--expect-sha256 ''", out)
+        kept = CONFIG["profile"]["v0_0_6"]["pins"]["clips"]["kept"][0]
+        self.assertNotIn(kept, out)
+        self.assertIn(kept, run("run", "--profile", "v0_0_6", "--dry-run").stdout)
+
     def test_a_profile_overrides_only_what_it_names(self):
         cfg, prof = recipe.load_profile({"train": {"seed": 1, "lr": "1e-4"}, "profile": {"x": {
             "train": {"seed": 7}, "pins": {"runtime_pin": "abc"}}}}, "x")
