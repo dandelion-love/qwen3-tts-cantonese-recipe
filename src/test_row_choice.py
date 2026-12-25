@@ -475,6 +475,7 @@ class Asked(Case):
     def test_a_note_only_when_something_else_than_the_row_and_the_conversion_changed(self):
         self.run_all(self.recipe())
         for what, change, n in (("the row's seed", lambda cfg: cfg["language_row"]["train"].update(seed=2), 0), ("the key", lambda cfg: cfg["convert"].update(key="mine"), 0),
+                                ("a decision to publish", lambda cfg: cfg["set_aside"].append({"test": "languages", "part": "japanese"}), 0),
                                 ("the training", lambda cfg: cfg["train"].update(seed=99), 6)):
             with self.subTest(what):
                 self.run_all(self.recipe(change))

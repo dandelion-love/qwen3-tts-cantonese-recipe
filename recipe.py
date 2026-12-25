@@ -216,9 +216,12 @@ def weights_sha256(d: Path) -> dict[str, str]:
     return {f.name: file_id(f) for f in sorted(Path(d).glob("*.safetensors"))}
 
 
+JUDGE = ("eval", "gate", "languages", "endings", "pages", "set_aside", "score")
+
+
 def settings_id(r: Recipe) -> str:
-    """One sha256 for the settings, but for those that their own stages compare (`made_of`)."""
-    own = () if "candidates" in r.prof else ("language_row", "convert")
+    """One sha256 for the settings, but for those that their own stages compare (`made_of`) and those that only judge finished files."""
+    own = JUDGE if "candidates" in r.prof else (*JUDGE, "language_row", "convert")
     return hashlib.sha256(json.dumps({k: v for k, v in r.cfg.items() if k not in own}, sort_keys=True, default=str).encode()).hexdigest()
 
 
@@ -1477,6 +1480,8 @@ def there(r: Recipe, stage: str) -> bool:
         sums = rec.get("sha256", {})
         files = {t["talker"]: sums.get(Path(t["talker"]).name) for t in made_files(r)}
         files |= {str(gguf_dir(r) / n): h for n, h in sums.items() if n.startswith("qwen-tokenizer-")}
+    elif stage == "row-start" and str(row_file(r, "start")) not in files:      # [convert].key or the folder has changed: what compares looks there
+        return False
     return bool(files) and all(h and file_id(f) == h for f, h in files.items())
 
 

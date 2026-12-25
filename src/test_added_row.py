@@ -1119,6 +1119,16 @@ class OwnRow(Case):
         self.assertEqual(self.go("old", self.seed(2)), "", self.said[-2000:])     # and it can still be changed
         self.assertEqual((self.go("old", self.seed(2)), self.said.count("finished already")), ("", 12))
 
+    def test_e_another_key_in_the_same_folder(self):
+        self.assertEqual(self.go("key"), "", self.said[-2000:])
+        was, cfg = self.files()[0].read_bytes(), copy.deepcopy(self.config)
+        cfg["convert"]["key"] = "mine"
+        self.assertEqual(self.go("key", cfg), "", self.said[-2000:])            # what `convert` compares with is filed under the key too
+        self.assertEqual([x for x in recipe.ROW_STAGES if f"=== {x}\n" in self.said], ["row-start"])
+        self.assertIn("cmn", gb.model_languages(self.cache / "mine"))
+        self.assertEqual((self.go("key", cfg), self.said.count("finished already")), ("", 12))
+        self.assertEqual((self.go("key"), self.files()[0].read_bytes()), ("", was))
+
     def test_6_after_another_bake_the_new_voice_is_what_is_converted(self):
         from safetensors.torch import load_file
         self.assertEqual(self.go("bake"), "", self.said[-2000:])

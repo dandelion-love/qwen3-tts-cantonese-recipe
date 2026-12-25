@@ -116,7 +116,7 @@ and `published` tables.
   there and unchanged. A file of the `row-` stages that nothing needs any more may be gone. So another `seed` under
   `[language_row.train]` makes `row-train`, `row-choose` and `convert` again, `add` makes `convert` again, and a second `bake` makes
   all of them again but `row-lines`. A converted file that is damaged or deleted is made again. For any other skipped stage it prints a note when something in `recipe.toml` has changed
-  since, outside `[language_row]` and `[convert]`. For a new training, give a new `RECIPE_WORK` and another `key` under `[convert]`: the converted files are filed
+  since, outside `[language_row]`, `[convert]` and the tables that only judge finished files. For a new training, give a new `RECIPE_WORK` and another `key` under `[convert]`: the converted files are filed
   under the key, not in `RECIPE_WORK`. The first stage that fails stops the run, which prints that stage's log.
 - **Convert.** It writes the q8_0 talker. With `[convert].q4_0 = true` it also writes a Q4_0 talker from the q8_0
   file, using the vendored `scripts/cp_requant.py`. Only the transformer blocks' linear weights become Q4_0; heads,
@@ -167,7 +167,7 @@ python recipe.py languages --files MY-q8_0.gguf              # or files that you
 python recipe.py languages --files MY-q4_0.gguf --q8 MY-q8_0.gguf      # a 4-bit file, and the 8-bit one it was made from
 ```
 
-- **The base with your voice** is what a build is compared with. The stage makes it from `TTS_BASE_MODEL` and the voice rows in your export, and keeps it. If you have the file already, set `BASE_VOICE_GGUF`. Files that you name with `--files` are asked for the voices in `[eval].voices`.
+- **The base with your voice** is what a build is compared with. The stage makes it from `TTS_BASE_MODEL` and the voice rows in your export, and keeps it. If you have the file already, set `BASE_VOICE_GGUF`, and for a build that gets a Mandarin row set it before the first `run`: that base also reads the clips which the row learns from, so another file has the row made again. Files that you name with `--files` are asked for the voices in `[eval].voices`.
 - **Cantonese** is compared with v0.0.1, so it needs [`BASELINE_GGUF`](#the-baseline-v001). The Mandarin answer needs a sound check of SenseVoice on people's Cantonese recordings, so keep `yue_hant_hk` in the download.
 - **Your own sentences.** Set `LANGUAGE_LINES` to a file with one JSON object a line. `language` is a name from `src/language_text.py`, and `audio` is a recording of a person who reads the sentence. A language needs 24 sentences, or 48 for a second look. Without recordings the stage cannot tell whether the recognisers can score the language.
 
