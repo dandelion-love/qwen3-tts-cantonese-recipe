@@ -63,8 +63,8 @@ class Profiles(unittest.TestCase):
                 stages = re.findall(r"^=== (\S+)", r.stdout, re.M)
                 own = CONFIG["profile"][name].get("run")
                 self.assertEqual(tuple(stages), tuple(own or recipe.RUN_ORDER))
-                trainer = "train_language_rows.py" if own else "sft_12hz_lora_mlflow.py"
-                self.assertIn(f"trainer/{trainer}".replace("/", os.sep), r.stdout)
+                for trainer in ("train_language_rows.py", *(() if own else ("sft_12hz_lora_mlflow.py",))):
+                    self.assertIn(f"trainer/{trainer}".replace("/", os.sep), r.stdout)
                 self.assertIn("cp_requant.py", r.stdout)
 
     def test_a_profile_overrides_only_what_it_names(self):
@@ -122,7 +122,8 @@ class Languages(unittest.TestCase):
         return run("run", "--profile", "1_7b", "--dry-run", "--config", str(cfg), env=env)
 
     def test_off_no_command_names_a_language(self):
-        out = run("run", "--profile", "1_7b", "--dry-run").stdout
+        """The two long phases train one language. The Mandarin row comes after them, in stages of its own."""
+        out = run("run", "--profile", "1_7b", "--dry-run").stdout.partition("=== row-start")[0]
         self.assertIn("--init_model_path", out)
         self.assertNotIn("--language_plan", out)
         self.assertNotIn("--replay", out)

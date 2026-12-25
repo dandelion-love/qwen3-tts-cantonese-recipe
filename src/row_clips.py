@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """The clips a Mandarin row is trained on: the untouched base model reads the chosen sentences in the released voice.
 
-    python recipe.py row-clips --profile v0_0_6
+    python recipe.py row-clips --profile v0_0_6      for a build of your own: --profile 1_7b, and the voice is yours
 
 The model that is to learn Mandarin speaks Cantonese for `chinese`. The base it grew from speaks Mandarin there, and with
 the released voice's row in it, it speaks that Mandarin in that voice. So the base makes the clips, and they are judged:

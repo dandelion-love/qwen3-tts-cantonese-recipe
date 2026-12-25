@@ -37,7 +37,7 @@ speaker_selected_dir = "${SPEAKER_SELECTED_DIR}"
 replay_set = "${REPLAY_SET}"               # trainer rows in other languages (only when [train].replay_share is set)
 voice_source = "${VOICE_SOURCE}"           # a merged checkpoint carrying the chosen voice rows (bake)
 v005_adapter = "${V005_ADAPTER}"           # the published v0.0.5 adapter, downloaded (row-start)
-row_start = "${ROW_START}"                 # empty: row-start puts v0.0.5 together from its adapter; or a merged v0.0.5
+row_start = "${ROW_START}"                 # profile v0_0_6 alone. Empty: row-start puts v0.0.5 together from its adapter; or a merged v0.0.5
 baseline_gguf = "${BASELINE_GGUF}"         # v0.0.1 as published: the folder of its GGUF file (the baseline of the tests)
 eval_lines = "${EVAL_LINES}"               # held-out short lines, JSONL {"digest", "text"} (render, card, gate)
 eval_prose = "${EVAL_PROSE}"               # long prose: <id>.txt (title, blank line, paragraphs) + about.json (pages)
@@ -378,12 +378,17 @@ rules = { runaway_s_per_char = 0.6, silence_speech_s = 0.3, silence_rms = 0.003,
 
 # ---------------------------------------------------------------------------------------------------- a language's own row
 [language_row]
-# The row-* stages: one row added to a finished model, and nothing else in it changed. This is v0.0.6's Mandarin row
-# (docs/rebuild-v0.0.6.md). `plan` is what trainer/languages.py reads: 2087 is a row the base left unused, and it starts as
-# a copy of the model's own `chinese`.
+# A Mandarin row, added to the finished model with nothing else in it changed (docs/other-languages.md). Training on Cantonese alone
+# most likely takes the base's Mandarin away, and this gives it back under the names cmn and mandarin. `chinese` stays Cantonese.
+#
+# TRUE: `run` does it after `bake`. The clips that it learns from are made here, by the untouched base in your own voice.
+# FALSE: Cantonese alone. `run` then says at its start and at its end that Mandarin is most likely lost.
+add = true
+# What trainer/languages.py reads: 2087 is a row the base left unused, and it starts as a copy of the model's own `chinese`.
 plan = { names = { cmn = 2087, mandarin = 2087 }, copy = { cmn = "chinese" }, train = ["cmn"] }
-voice = "hk_voice_343"                     # who reads the clips, and whose row is in the training prompt
-key = "v0.0.6"                             # what the converted files are filed under
+voice = ""                                 # who reads the clips, and whose row is in the training prompt. Empty: [train].speaker_name
+key = ""                                   # what the files in between are filed under. Empty: [convert].key and "-row"
+min_free_gb = 20                           # refuse to start with less free disk than this. The most in use at one time is about 15 GB
 min_free_mib = 9000                        # refuse to start on a card with less free memory; training peaked at 7.3 GB
 
 [language_row.lines]                       # src/row_lines.py: which sentences, from the lines [data.zhhk] selects
@@ -412,10 +417,11 @@ wrong_sentence = 16                        # planted: clips held against the nex
 cut_clips = 16                             # planted: clips with their middle cut out
 cut_share = 0.2                            # how much of a clip that is
 cut_caught = 12                            # how many of the 16 must go
-cantonese_clips = 24                       # planted: the same sentences read by v0.0.5 in Cantonese
+cantonese_clips = 24                       # planted: the same sentences read in Cantonese by the model that gets the row
 cantonese_caught = 22                      # how many of the 24 SenseVoice must call Cantonese
 
-[language_row.train]                       # trainer/train_language_rows.py. The seed is each candidate's
+[language_row.train]                       # trainer/train_language_rows.py
+seed = 1                                   # another number is another row. Profile v0_0_6 has the seeds of its own candidates
 steps = 300
 batch_size = 8
 lr = 0.003
@@ -424,6 +430,19 @@ checkpoint_every = 100
 opening_frames = 2                         # the clips are refused if the starting row finds their first two frames
 max_opening_loss = 3.0                     # this unlikely: cut clips scored 22.8, whole ones 0.47
 
+[language_row.choice]                      # src/row_choice.py: which saved step is used. If all are refused, the run stops
+seed_word = "row-choice"                   # any fixed word: a clip's seed comes from it and the sentence
+lines = 40                                 # held-out sentences, one clip each. Those that the untouched base fails at are left out,
+lines_least = 32                           # and fewer than this are no answer
+failed_most = 1                            # clips that ran into the limit, or are too slow or too fast
+mandarin_least = 0.95                      # the share that SenseVoice must hear as Mandarin
+openings_most = 0                          # sentences whose first character both recognisers missed
+margin = 0.05                              # the share of misread characters over the untouched base's, for each recogniser
+cut_clips = 16                             # planted: clips of the base with their first characters cut off
+cut_characters = 2.0                       # so many, at the usual pace
+cut_caught = 12                            # how many of the 16 both recognisers must notice. On clips of v0.0.6's base they noticed 14
+cantonese_lines = 6                        # sentences read in Cantonese with the row and without it: the same samples, or an error
+
 # ---------------------------------------------------------------------------------------------------- profiles
 # `python recipe.py run --profile NAME` runs every stage from data selection to the GGUF files and verifies them. A
 # [profile.NAME] lays its tables over the ones above, so it names only what differs; its pins, release, stages and
@@ -431,8 +450,9 @@ max_opening_loss = 3.0                     # this unlikely: cut clips scored 22.
 [profile.1_7b]
 # This file's recipe on the 1.7B base: v0.0.5's training with the register filter removed from the language data.
 # Its release hashes are not recorded yet: no build of this exact recipe has been published. To rebuild v0.0.5
-# itself, check out the tag v0.0.5 (docs/rebuild-v0.0.5.md). It trains on Cantonese alone, as v0.0.5 did, so it most
-# likely loses the base's Mandarin (docs/what-went-wrong.md).
+# itself, check out the tag v0.0.5 (docs/rebuild-v0.0.5.md). It trains on Cantonese alone, as v0.0.5 did, which most likely
+# takes the base's Mandarin away. Then it adds a Mandarin row to the model it has just trained ([language_row]), and it ends with the
+# test of every language on its files (docs/other-languages.md).
 
 [profile.1_7b.pins]
 base_model_revision = "fd4b254389122332181a7c3db7f27e918eec64e3"   # Qwen/Qwen3-TTS-12Hz-1.7B-Base
@@ -466,6 +486,7 @@ q4_0 = "90ab4088135cd5337aaffee4addcde5437b33bcdc3d542cda225d4908c4b762f"
 run = ["check", "row-start", "row-lines", "row-clips", "row-train", "row-package", "row-convert", "row-verify"]
 released = "a"                             # "a" or "b": the candidate that was released, and the only one that the
                                            # stages make and check. Empty: they make and check both
+language_row = { voice = "hk_voice_343", key = "v0.0.6" }   # the release's voice, and what its files are filed under
 
 [profile.v0_0_6.pins]
 base_model_revision = "fd4b254389122332181a7c3db7f27e918eec64e3"   # Qwen/Qwen3-TTS-12Hz-1.7B-Base

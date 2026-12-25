@@ -163,7 +163,7 @@ SMALL = {**RULES, "first": 12, "use": 24, "use_least": 8, "dev_least": 2, "wrong
 ROWS = rl.rows_of(rl.choose(WRITTEN, LINES)[0], LINES)
 
 
-CANTONESE = ("yue", "v0.0.6-start")          # the model folders whose `chinese` is Cantonese: of class Clips, and of a whole run
+CANTONESE = ("yue", "v0.0.6-start", "recipe-h1-row-start")          # the model folders whose `chinese` is Cantonese: of class Clips, and of a whole run
 
 
 class Speaks:
@@ -496,8 +496,11 @@ class Package(Case):
 try:
     import apply_adapter  # noqa: E402
     import cp_requant  # noqa: E402
+    import base_voice  # noqa: E402
     import gguf_backend as gb  # noqa: E402
+    import row_choice as ch  # noqa: E402
     import test_languages as tl  # noqa: E402
+    import test_row_choice as tc  # noqa: E402
     import test_train_language_rows as tr  # noqa: E402
     MISSING = "" if tl.CONVERTER.is_file() else f"no converter at {tl.CONVERTER}"
 except ImportError as e:
@@ -513,7 +516,7 @@ def in_process(self, stage, cmd, cwd=None, env=None):
         return print("$", *cmd)
     script, args = Path(cmd[1]).name, [str(x) for x in cmd[2:]]
     main = {"apply_adapter.py": lambda: apply_adapter.main(), "gguf_backend.py": lambda: gb.main(), "row_lines.py": lambda: rl.main(),
-            "row_clips.py": lambda: rc.main(), "row_package.py": lambda: rp.main(), "train_language_rows.py": lambda: tr.R.main(args),
+            "row_clips.py": lambda: rc.main(), "row_package.py": lambda: rp.main(), "base_voice.py": lambda: base_voice.main(), "row_choice.py": lambda: ch.main(), "train_language_rows.py": lambda: tr.R.main(args),
             "cp_requant.py": lambda: cp_requant.main(args) and None}[script]          # it returns how many tensors it changed
     with mock.patch.object(sys, "argv", [script, *args]):
         if code := main():
@@ -529,6 +532,16 @@ class WholeRun(Case):
         tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(tmp.cleanup)
         cls.at = Path(tmp.name)
+        cls.inputs()
+        cls.config = cls.first = cls.first_config()
+        # The first run knows only what has to be right from the start. What it makes is the release from here on.
+        cls.first_error = cls.whole(cls.config, "first")
+        if "stopped at row-verify" not in cls.first_error:
+            raise AssertionError(f"{cls.first_error}\n{cls.said[-3000:]}")
+        cls.config = cls.released_config("first")
+
+    @classmethod
+    def inputs(cls):
         import torch
         from safetensors.torch import load_file, save_file
         cls.base = tl.tiny_checkpoint(cls.at / "base")
@@ -550,12 +563,6 @@ class WholeRun(Case):
         cls.cache = cls.at / "gguf"
         cls.cache.mkdir()
         (cls.cache / gb.CODEC_NAME).write_bytes(CODEC)
-        cls.config = cls.first = cls.first_config()
-        # The first run knows only what has to be right from the start. What it makes is the release from here on.
-        cls.first_error = cls.whole(cls.config, "first")
-        if "stopped at row-verify" not in cls.first_error:
-            raise AssertionError(f"{cls.first_error}\n{cls.said[-3000:]}")
-        cls.config = cls.released_config("first")
 
     @classmethod
     def first_config(cls) -> dict:
@@ -835,6 +842,165 @@ class WholeRun(Case):
                 self.assertIn(words, "\n".join(built(change, cfg)[0]))
 
 
+@unittest.skipIf(MISSING, MISSING)
+class OwnRow(Case):
+    """`run --profile 1_7b` from the baked model to the end: no adapter, hash or list of clips of ours, and another voice than ours."""
+    VOICE = "hk_voice_777"
+
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.at = Path(tmp.name)
+        WholeRun.inputs.__func__(cls)
+        cls.trained = cls.at / "trained"
+        with mock.patch.object(sys, "argv", ["x", "--base", str(cls.base), "--adapter", str(cls.adapter), "--out", str(cls.trained)]):
+            silent(apply_adapter.main)
+        cls.there = sorted(x.name for x in cls.trained.iterdir())
+        cls.config = cfg = copy.deepcopy(CONFIG)
+        t = cfg["language_row"]
+        t.update(clips=TINY, lines=LINES, min_free_mib=0, min_free_gb=0)
+        t["train"].update(steps=6, warmup=2, checkpoint_every=2, batch_size=2, max_opening_loss=100.0)
+        t["choice"].update(lines=2, lines_least=2, cut_clips=2, cut_caught=2, cantonese_lines=2)
+        cfg["train"]["speaker_name"], cfg["eval"]["voices"] = cls.VOICE, [cls.VOICE]
+        cfg["languages"]["min_free_mib"] = 0
+
+    def go(self, work, cfg=None, how=None, stop_at=None, one_by_one=False, **paths):
+        """The run, with the stages before `row-start` written down as finished. how: what the made-up speech of each step is.
+        one_by_one: nothing was written down, and the stages are asked for by their names."""
+        cfg, at = cfg or self.config, self.at / work
+        if not at.exists():
+            (at / "train" / "spk").mkdir(parents=True)
+            (at / "train" / "spk" / "final_merged").symlink_to(self.trained, target_is_directory=True)
+            (at / "records").mkdir()
+            for s in () if one_by_one else recipe.RUN_ORDER[1:recipe.RUN_ORDER.index("row-start")]:
+                rec = {"stage": s, "profile": "1_7b", "sets": {}, "train": {}, "weights_sha256": {}}
+                (at / "records" / f"{s}.json").write_text(json.dumps(rec), encoding="utf-8")
+        f = self.at / f"{work}.json"
+        f.write_text(json.dumps(cfg), encoding="utf-8")
+        with mock.patch.object(recipe.tomllib, "loads", json.loads):
+            r = recipe.Recipe(f, False, "1_7b")
+        r.prof["release"] = {}
+        r.paths = {"work": str(at), "store": str(at / "store"), "base_model": str(self.base), "zhhk_mdc_archive": str(self.archive), "fleurs": str(self.at), **paths}
+        how = {f"qwen-talker-recipe-h1-row-step-{n}-q8_0.gguf": x for n, x in (how or {}).items()}
+        fake = type("Fake", (InProcess,), {"calls": []})
+        self.heard = type("Heard", (tc.Fake,), {"texts": [x["text"] for x in ROWS], "calls": [],
+                                                "how": {"qwen-talker-recipe-h1-base-voice-q8_0.gguf": {"base": True}, **how}})
+        self.checked, said = [], io.StringIO()
+
+        def languages(r):
+            self.checked.append([t["talker"] for t in recipe.made_files(r)])
+            r.record_quiet("languages", {"not_shown": []})
+        stages = {"check": lambda r: None, "languages": languages}
+        if stop_at:
+            stages[stop_at] = lambda r: (_ for _ in ()).throw(SystemExit("stopped"))
+        with mock.patch.object(recipe.Recipe, "run", in_process), mock.patch.object(rc, "Machine", fake), mock.patch.object(ch, "Machine", self.heard), \
+             mock.patch.object(gb, "GGUF_CACHE", self.cache), mock.patch.object(gb, "require", lambda: None), \
+             mock.patch.object(gb, "availability", lambda: {"usable": True}), mock.patch.object(ch, "not_downloaded", lambda: {}), \
+             mock.patch.object(recipe, "lacks", lambda r: ([], [])), mock.patch.dict(recipe.STAGES, stages), \
+             mock.patch.dict(os.environ, {"QWEN_TTS_GGUF_CACHE": str(self.cache)}), mock.patch.object(tl.M, "Qwen3TTSTokenizer", tl.StubTokenizer), \
+             contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
+            try:
+                for s in (*recipe.ROW_STAGES, "convert", "languages") if one_by_one else ():
+                    recipe.STAGES[s](r)
+                if not one_by_one:
+                    recipe.run_all(r)
+                error = ""
+            except SystemExit as e:
+                error = str(e)
+        self.said, self.rec = said.getvalue(), lambda s: json.loads((at / "records" / f"{s}.json").read_text(encoding="utf-8"))
+        return error
+
+    def test_1_a_fresh_build_gets_its_row_and_nothing_else_changes(self):
+        from safetensors.torch import load_file
+        was = rp.sha256(self.trained / "model.safetensors")
+        lost = {2: {"drops": lambda i: (0,)}}                       # the first saved step loses the openings
+        self.assertEqual(self.go("own", how=lost), "", self.said[-3000:])
+        choice = self.rec("row-choose")["choice"]
+        self.assertEqual((choice["step"], choice["cantonese"]), (4, {"sentences": 2, "different": 0}))
+        self.assertIn("missed the first character of 2 of 2", choice["refused"]["2"][0])
+        # Every tensor but the table, and every row of the table but one, byte for byte.
+        model = self.at / "own" / "row" / "model"
+        before, after = (load_file(d / "model.safetensors") for d in (self.trained, model))
+        self.assertEqual(list(before), list(after))
+        self.assertEqual([k for k in before if not before[k].equal(after[k])], [rp.TABLE])
+        self.assertEqual((before[rp.TABLE] != after[rp.TABLE]).any(dim=1).nonzero().reshape(-1).tolist(), [2087])
+        self.assertEqual(rp.sha256(self.trained / "model.safetensors"), was)
+        run = self.at / "own" / "row" / "run-seed-1"
+        self.assertTrue(load_file(run / "step-000004" / tr.R.STATE_FILE)["rows"].reshape(-1).bfloat16().equal(after[rp.TABLE][2087].bfloat16()))
+        settings = json.loads((run / tr.R.RUN_JSON).read_text())["settings"]
+        self.assertEqual((settings["seed"], settings["speaker"]), (1, self.VOICE))
+        names = json.loads((model / "config.json").read_text())["talker_config"]["codec_language_id"]
+        self.assertEqual((names["cmn"], names["mandarin"], names["chinese"]), (2087, 2087, 2055))
+        # The converted files: the 8-bit one is the build's own but for the row, and it is what `languages` is given.
+        q8, q4 = self.cache / "recipe-h1" / "qwen-talker-recipe-h1-q8_0.gguf", self.cache / "recipe-h1-q4_0" / "qwen-talker-recipe-h1-q4_0.gguf"
+        start = self.cache / "recipe-h1-row-start" / "qwen-talker-recipe-h1-row-start-q8_0.gguf"
+        self.assertEqual(rp.only_row_faults(start, q8, 2087, {"cmn": 2087, "mandarin": 2087}), [])
+        self.assertEqual(self.checked, [[str(q8), str(q4)]])
+        self.assertEqual({gb.model_languages(f.parent)["cmn"] for f in (q8, q4)}, {2087})
+        self.assertEqual(self.said.count("the same, but for row 2087 and its names cmn, mandarin"), 4)
+        # The base that reads the clips has the build's own voice, and is the one that the language check uses.
+        base = Path(self.rec("row-start")["base_voice"])
+        self.assertEqual(gb._gguf_values(base, {"qwen3-tts.codec.speaker_names"})["qwen3-tts.codec.speaker_names"], [self.VOICE])
+        self.assertEqual(json.loads((self.at / "own" / "languages" / "base-voice.json").read_text())["talker"], str(base))
+        self.assertEqual(self.rec("row-clips")["clips"]["chosen_by"], "the rules")
+        self.assertEqual({r["language"] for r in rc.read_rows(self.at / "own" / "row" / "clips" / "train.jsonl")}, {"cmn"})
+        # What is only needed on the way is gone: 4 GB and 2 GB for each step.
+        self.assertEqual([x for x in self.cache.iterdir() if "step" in x.name] + list((self.at / "own" / "row").glob("step-*")), [])
+        # Again: nothing is made again.
+        self.assertEqual(self.go("own"), "")
+        self.assertEqual((self.said.count("finished already"), self.heard.calls, len(self.checked)), (12, [], 1))
+
+    def test_2_no_step_may_be_used(self):
+        lost = {n: {"drops": lambda i: (0,)} for n in (2, 4, 6)}
+        for _ in range(2):                                          # asked for again, it is refused again
+            said = self.go("none", how=lost)
+            self.assertIn("run stopped at row-choose: NO STEP OF THE MANDARIN ROW MAY BE USED", said)
+            for n in (2, 4, 6):
+                self.assertIn(f"Step {n}: both recognisers missed the first character of 2 of 2 sentences", said)
+            self.assertIn("Your Cantonese model is whole, in ", said)
+            self.assertFalse((self.at / "none" / "records" / "row-choose.json").exists())
+            self.assertFalse((self.at / "none" / "row" / "model").exists())
+            self.assertEqual([x for x in self.cache.iterdir() if "step" in x.name], [])
+            self.assertEqual(self.checked, [])
+        # The two ways on: without the row, and with another seed.
+        cfg = copy.deepcopy(self.config)
+        cfg["language_row"]["add"] = False
+        self.assertEqual(self.go("none", cfg), "")
+        self.assertNotIn("cmn", gb.model_languages(self.cache / "recipe-h1"))
+        self.assertIn("most likely lost", self.said)
+        cfg = copy.deepcopy(self.config)
+        cfg["language_row"]["train"]["seed"] = 2
+        self.assertEqual(self.go("none", cfg), "", self.said[-2000:])
+        self.assertTrue((self.at / "none" / "row" / "run-seed-2" / "done.json").exists())
+        self.assertIn("cmn", gb.model_languages(self.cache / "recipe-h1"))
+
+    def test_3_a_stopped_run_goes_on(self):
+        self.assertIn("run stopped at row-choose: stopped", self.go("stop", stop_at="row-choose"))
+        self.assertEqual(self.go("stop"), "", self.said[-2000:])
+        self.assertEqual(self.said.count("finished already"), 6 + 4)
+
+    def test_5_a_model_from_somewhere_else(self):
+        """docs/commands.md: a link to the model in an empty folder, then the stages one by one."""
+        self.assertEqual(self.go("else", one_by_one=True), "", self.said[-2000:])
+        self.assertEqual((len(self.checked), self.rec("row-choose")["choice"]["step"]), (1, 2))
+        self.assertEqual(sorted(x.name for x in self.trained.iterdir()), self.there)
+
+    def test_4_wrong_inputs_are_refused(self):
+        cfg = copy.deepcopy(self.config)
+        cfg["language_row"]["voice"] = "nobody"
+        self.assertIn("has no voice 'nobody'", self.go("x1", cfg))
+        (self.at / "x2" / "train" / "spk").mkdir(parents=True)
+        shutil.copytree(self.trained, model := self.at / "x2" / "train" / "spk" / "final_merged", symlinks=True)
+        c = json.loads((model / "config.json").read_text())
+        c["talker_config"]["codec_language_id"]["cmn"] = 2087
+        (model / "config.json").write_text(json.dumps(c))
+        (self.at / "x2" / "records").mkdir()
+        for s in recipe.RUN_ORDER[1:7]:
+            (self.at / "x2" / "records" / f"{s}.json").write_text(json.dumps({"profile": "1_7b", "sets": {}, "train": {}, "weights_sha256": {}}))
+        self.assertIn("has a language cmn already: set [language_row].add = false", self.go("x2"))
+
+
 class Profile(Case):
     def recipe(self, change, dry=True):
         cfg = copy.deepcopy(CONFIG)
@@ -852,7 +1018,7 @@ class Profile(Case):
         self.refused("another", recipe.check_pins, self.recipe(lambda p: p["pins"].update(runtime_pin="another")))
         with mock.patch.object(recipe.tomllib, "loads", lambda t: copy.deepcopy(CONFIG)):
             r = recipe.Recipe(ROOT / "recipe.toml", True, "1_7b")
-        self.refused("the row-* stages need --profile", recipe.STAGES["row-lines"], r)
+        self.refused("needs --profile v0_0_6", recipe.STAGES["row-package"], r)      # its row is made and judged by other stages
 
     def test_the_sound_codec_is_v0_0_5_s(self):
         self.assertEqual(CONFIG["profile"]["v0_0_6"]["pins"]["codec_sha256"], CONFIG["profile"]["1_7b"]["release"][rp.CODEC_FILE])
