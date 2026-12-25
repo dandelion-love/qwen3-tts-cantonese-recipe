@@ -60,10 +60,11 @@ from language_check import Machine as Programs, finite, sha_big  # noqa: E402
 from language_lines import outside  # noqa: E402
 from language_rule import NOT_SHOWN, PASS, VETO, interval  # noqa: E402
 from row_clips import read_rows, write_whole  # noqa: E402
+from verdicts import EIGHT  # noqa: E402
 
 RECOGNISERS = ("qwen", "sensevoice")
 LOST, FAILED, MISREAD = PARTS = ("lost endings", "failed clips", "misread text")
-EIGHT, FIRST_RELEASE = "its 8-bit file", "v0.0.1"
+FIRST_RELEASE = "v0.0.1"
 FRAMES_PER_S = 12.5                 # of the sound codec
 # A reading: the cut, and the word that gives it its own starting numbers.
 LOOK_1 = tuple((cut, salt) for salt in ("", "d2", "d3") for cut in ("split", "whole"))
@@ -351,8 +352,11 @@ class Test:
         for t in tests:
             against = ({"what": EIGHT, "talker": t["made_from"], "voice": t["voice"]} if t.get("made_from") else
                        {"what": FIRST_RELEASE, **first_release} if first_release else None)
-            self.tests.append({**t, "who": self.model(t["talker"], t["voice"], t["file"]),
-                               "against": against and {**against, "who": self.model(against["talker"], against["voice"], against["what"])}})
+            who, other = self.model(t["talker"], t["voice"], t["file"]), against and self.model(against["talker"], against["voice"], against["what"])
+            if other and self.models[who]["sha256"] == self.models[other]["sha256"]:
+                raise SystemExit(f"{t['file']}: {against['what']}, which it is compared with, is this very file, and no file loses more than itself. "
+                                 + ("Set BASELINE_GGUF to v0.0.1" if against["what"] == FIRST_RELEASE else "Name its 8-bit file with --q8"))
+            self.tests.append({**t, "who": who, "against": against and {**against, "who": other}})
 
     def enough(self, prose: Path) -> None:
         """Too little prose is refused before the card is used: it could show neither a loss nor its absence."""

@@ -233,6 +233,14 @@ class Run(Case):
         self.assertEqual(self.words(four=False, first=False, out="alone"), (NOT_SHOWN,) * 3)
         self.assertIn("BASELINE_GGUF", self.last["parts"][en.LOST]["why"])
 
+    def test_a_file_that_is_compared_with_itself_is_refused(self):
+        lossy = {n: lambda cut, salt, s, i: 3 if i % 4 == 0 else 0 for n in ("eight.gguf", "first.gguf")}
+        (self.tmp / "first.gguf").write_bytes((self.tmp / "eight.gguf").read_bytes())
+        self.refused("the 8-bit file: v0.0.1, which it is compared with, is this very file", self.world, four=False, drops=lossy)
+        (self.tmp / "four.gguf").write_bytes((self.tmp / "eight.gguf").read_bytes())
+        self.refused("Name its 8-bit file with --q8", self.world, drops=lossy)
+        self.assertEqual(self.machine.rendered, [], "before anything is rendered")
+
     def test_a_stopped_run_goes_on_and_a_new_file_starts_anew(self):
         self.words()
         self.words()
@@ -271,6 +279,10 @@ class Stage(Case):
         self.assertIn("endings that its 8-bit file loses too", got["four.gguf"]["not_tested"])
         x = got["four.gguf"]
         now = lambda: verdicts.stale(x, None, recipe.rule_of(r, "endings")["sha256"], recipe.material_of(r, "endings")["sha256"])  # noqa: E731
+        self.assertEqual(now(), [])
+        r.cfg["eval"]["chunk_hi"] = 35
+        self.assertEqual(now(), ["the rule is another one now"], "pieces of another length are another test")
+        r.cfg["eval"]["chunk_hi"] = 45
         self.assertEqual(now(), [])
         r.cfg["endings"] = copy.deepcopy(r.cfg["endings"])
         r.cfg["endings"]["rule"]["lost"] = 3

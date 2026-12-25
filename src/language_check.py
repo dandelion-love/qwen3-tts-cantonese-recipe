@@ -48,9 +48,10 @@ import language_rule as rule_  # noqa: E402
 import language_text as lt  # noqa: E402
 from language_rule import NOT_SHOWN, PASS, PEOPLE, RECOGNISERS, VETO  # noqa: E402
 from row_clips import read_rows, sha_file, write_whole  # noqa: E402
+from verdicts import EIGHT  # noqa: E402
 
 FRAMES_PER_S = 12.5                 # of the sound codec
-BASE, EIGHT, FIRST_RELEASE = "the untouched base", "its 8-bit file", "v0.0.1"
+BASE, FIRST_RELEASE = "the untouched base", "v0.0.1"
 WHISPER = "openai/whisper-large-v3"
 SILENT = "No speech codes generated"        # what the renderer says when the model ends a clip before its first sound
 CHINESE = ("mandarin", "cantonese")
@@ -453,6 +454,9 @@ class Check:
             return "the base does not speak it, and there is no v0.0.1 to compare with: set BASELINE_GGUF"
         if test["eight"] and language not in self.models[test["eight"]]["ask"]:
             return "its 8-bit file does not list it"
+        for name, who in self.others(language, test).items():
+            if self.models[who]["sha256"] == self.models[test["who"]]["sha256"]:
+                return f"{name}, which it is compared with, is this very file"
         return None
 
     def trial(self, t: rule_.Scores, test: dict, languages) -> dict[str, dict]:

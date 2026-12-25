@@ -18,6 +18,10 @@ folded cannot be heard:
                    because that needs a dictionary of readings (`kana_alone`)
   Korean           spaces, so spacing is not scored
 
+Not folded, so it counts as an error although it sounds the same: French "oe" written as one letter or as two, German compounds
+with or without a hyphen ("E-Mail", "Email"), a Japanese long vowel mark at the end of a loan word. The build and the model it is
+compared with read the same sentences, so most of this cancels out. It adds noise.
+
 A sentence with a number in it is never used (`refuse`): one recogniser writes "twenty" and the other "20".
 
 WHAT NO TEXT CAN SHOW. Mandarin and Cantonese are written with the same characters, so a clip in the wrong one of the two can

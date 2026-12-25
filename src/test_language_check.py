@@ -323,11 +323,19 @@ class Rule(Case):
 
     def test_a_build_that_is_the_base_itself_shows_nothing(self):
         t, c = lr._made_up(RULE)
+        got = lr.one_language(t, "mandarin", "other", {"the base": "other"}, c)
+        self.assertEqual((got["word"], got["why"]), (lr.NOT_SHOWN, "the base was compared with itself"))
+
+    def test_another_file_with_the_same_sound_passes_and_says_so(self):
+        t, c = lr._made_up(RULE)
         for i in t.lines("mandarin", 1):
             t.clip_of[("build", i, 0)] = dict(t.clip_of[("other", i, 0)])
         got = lr.one_language(t, "mandarin", "build", {"the base": "other"}, c)
-        self.assertEqual(got["word"], lr.NOT_SHOWN)
-        self.assertIn("compared with itself", got["why"])
+        self.assertEqual((got["word"], got["why"]), (lr.PASS, "the same sound as the base, sample for sample"))
+        t.clip_of[("build", t.lines("mandarin", 1)[0], 0)]["sound"] = "another"
+        self.assertIn("read back no worse", lr.one_language(t, "mandarin", "build", {"the base": "other"}, c)["why"])
+        # the same sound does not help where the known answers come out wrong
+        self.assertEqual(lr.one_language(t, "mandarin", "build", {"the base": "other"}, {**c, "cut": {}})["word"], lr.NOT_SHOWN)
 
     def test_one_recogniser_is_enough_for_a_veto_and_not_for_a_pass(self):
         t, c = lr._made_up(RULE)
@@ -611,6 +619,15 @@ class Whole(Case):
         self.assertEqual(list(res["tests"][1]["languages"]["japanese"]["against"]), [lc.EIGHT, lc.BASE])
         self.assertEqual([a["name"] for a in res["tests"][1]["against"]], ["good.gguf", "base.gguf", "first.gguf"])
 
+    def test_a_file_that_is_compared_with_itself_shows_nothing(self):
+        both = {"names": BASE_LIST, "voices": [VOICE, FIRST_VOICE], "drops": usual, "spoken": says}
+        self.world.models.update({"good.gguf": both, "first.gguf": both})
+        for n in ("good.gguf", "first.gguf"):               # one file in two places, in two of its voices
+            (self.tmp / n).write_text(f"{(self.tmp / 'good.gguf').as_posix()} same", encoding="utf-8")
+        (got,), res = self.words("good.gguf")
+        self.assertEqual((got["cantonese"], got["english"]), (lr.NOT_SHOWN, lr.PASS))
+        self.assertIn("v0.0.1, which it is compared with, is this very file", res["tests"][0]["languages"]["cantonese"]["why"])
+
     def test_without_the_first_release_cantonese_is_not_shown(self):
         (got,), res = self.words("good.gguf", first=False)
         self.assertEqual((got["cantonese"], got["mandarin"]), (lr.NOT_SHOWN, lr.PASS))
@@ -821,6 +838,8 @@ class Records(Case):
             self.write(Path(t), parts={"one": {**self.PART, "word": "veto"}})
             rec = self.write(Path(t), rule={"settings": {}, "sha256": "e" * 64})
             self.assertEqual([(x["word"], x["rule"]) for x in rec["earlier"]], [("veto", "c" * 64)])
+            rec = self.write(Path(t), rule={"settings": {}, "sha256": "e" * 64}, against=[{"what": "v0.0.1", "name": "f", "sha256": "f" * 64, "voice": "v"}])
+            self.assertEqual([x["word"] for x in rec["earlier"]], ["veto", "pass"], "compared with another file is another test")
 
     def test_the_rules_hash_does_not_change_with_the_line_ends(self):
         with tempfile.TemporaryDirectory() as t:

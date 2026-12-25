@@ -285,11 +285,11 @@ def compare(t: Scores, language: str, who: str, other: str, look: int, controls:
     out.update(numbers=d, itself=own)
     if own["found"] == "loss":
         return {**out, "word": NOT_SHOWN, "why": f"{name} reads as changed against itself"}
-    same = sum(t.get(who, i, k).get("sound") is not None and t.get(who, i, k)["sound"] == t.get(other, i, k).get("sound")
+    if who == other:
+        return {**out, "word": NOT_SHOWN, "why": f"{name} was compared with itself"}
+    # Another file can make the same sound: a build that only got a row for one more language does, in all its other languages.
+    same = all(t.get(who, i, k).get("sound") is not None and t.get(who, i, k)["sound"] == t.get(other, i, k).get("sound")
                for i in t.lines(language, look) for k in t.takes(look))
-    if same:
-        return {**out, "word": NOT_SHOWN, "why": f"{same} of its clips are {name}'s own, sample for sample, so {name} was compared "
-                                                 "with itself"}
     s = spoken(t, language, look, who) if language in ("mandarin", "cantonese") else None
     if s:
         out["spoken"] = s
@@ -309,6 +309,8 @@ def compare(t: Scores, language: str, who: str, other: str, look: int, controls:
         return {**out, "word": NOT_SHOWN, "why": ", and ".join(few + spread + failed), "more": True, "spread_only": not few and not failed}
     if s and s["share"] < rule["spoken_pass"]:
         return {**out, "word": NOT_SHOWN, "why": f"only {s['heard']} of {s['of']} clips are heard as {language}"}
+    if same:
+        return {**out, "word": PASS, "why": f"the same sound as {name}, sample for sample"}
     return {**out, "word": PASS, "why": f"read back no worse than {name} by more than {rule['margin']}"}
 
 

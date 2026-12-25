@@ -19,7 +19,8 @@ and ask of every file that would be published: which tests were made on exactly 
     rule          {"settings", "sha256"}: the numbers of the rule, and a hash over them and the code that applies them
     report        where the whole report lies
     recipe_commit, made
-    earlier       what the same test said of the same file and voice before, when its word, its rule or its material was another
+    earlier       what the same test said of the same file and voice before, when its word, its rule, its material or what it was
+                  compared with was another
 
 A record says "stale" of itself (`stale`) when the file, the rule or the material is no longer the one it was made with.
 """
@@ -33,6 +34,7 @@ from pathlib import Path
 
 FORM = 1
 PASS, VETO, NOT_SHOWN = WORDS = ("pass", "veto", "not shown")
+EIGHT = "its 8-bit file"            # `what` in "against" when a 4-bit file was compared with the file it was made from
 NEED = ("form", "test", "file", "voice", "word", "parts", "set_aside", "not_tested", "languages", "against", "material", "rule",
         "report", "recipe_commit", "made", "earlier")
 
@@ -83,8 +85,11 @@ def write(records: Path, *, test: str, file: dict, voice: str, parts: dict, lang
     if p.is_file():
         old = look_through(json.loads(p.read_text(encoding="utf-8")), str(p))
         rec["earlier"] = old["earlier"]
-        if any(a != b for a, b in ((old["word"], rec["word"]), (old["rule"]["sha256"], rule["sha256"]), (old["material"]["sha256"], material["sha256"]))):
-            rec["earlier"] = [*old["earlier"], {"made": old["made"], "word": old["word"], "rule": old["rule"]["sha256"], "material": old["material"]["sha256"]}]
+        with_ = lambda x: [[a["what"], a["sha256"]] for a in x["against"]]  # noqa: E731
+        if any(a != b for a, b in ((old["word"], rec["word"]), (old["rule"]["sha256"], rule["sha256"]), (old["material"]["sha256"], material["sha256"]),
+                                   (with_(old), with_(rec)))):
+            rec["earlier"] = [*old["earlier"], {"made": old["made"], "word": old["word"], "rule": old["rule"]["sha256"], "material": old["material"]["sha256"],
+                                                "against": [a["what"] for a in old["against"]]}]
     look_through(rec)
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(rec, indent=1, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
