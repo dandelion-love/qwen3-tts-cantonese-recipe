@@ -6,7 +6,7 @@ The most costly mistake comes first. "The base" is Qwen's public model, before o
 
 ## Mandarin was lost
 
-- **What happened.** You ask the model for a language by name, and the base speaks Mandarin for `chinese`. We trained on Cantonese clips only, and gave no language name with them, so nothing in training kept Mandarin in place. That is the likely cause. We have not tested it by training another way. v0.0.5 read Mandarin sentences in Cantonese, and our pages did not say so. In the other nine languages the 8-bit file passed a later check by recognisers, but its Japanese is a little worse than the base's.
+- **What happened.** You ask the model for a language by name, and the base speaks Mandarin for `chinese`. We trained on Cantonese clips only, and gave no language name with them, so nothing in training kept Mandarin in place. That is the likely cause. We have not tested it by training another way. v0.0.5 read Mandarin sentences in Cantonese, and our pages did not say so. In the other nine languages v0.0.6's 8-bit file, the larger of its two files, passed a later check by recognisers. It reads them with v0.0.5's weights. Its Japanese is a little worse than the base's.
 - **How we found out.** On 2026-12-22 we tested ten other languages. SenseVoice, a recogniser that also names the language, heard Cantonese in all 48 of v0.0.5's Mandarin clips, and Mandarin in all of the base's.
 - **Why we missed it.** [The release gate](release-gate.md) asks for Cantonese only.
 - **What fixed it.** v0.0.6 adds Mandarin under its own name, `cmn`, and changes nothing else. `chinese` is still Cantonese. One Cantonese speaker listened to short sentences and accepted the Mandarin. No native Mandarin speaker has judged it.
@@ -21,23 +21,23 @@ The most costly mistake comes first. "The base" is Qwen's public model, before o
   done
   ```
 
-  No command here names the language for you; `part_sensevoice` in `src/row_clips.py` shows how we ask SenseVoice. The default profile, `1_7b`, also trains on Cantonese alone, so it most likely loses Mandarin too. We have not tested that. You can [give the language back](other-languages.md#giving-a-finished-model-one-language-back).
+  The clips are in `heard/recipe-h1/clips` and `heard/base-hk-voice/clips`. No command here names the language for you; `part_sensevoice` in `src/row_clips.py` shows how we ask SenseVoice. The default profile, `1_7b`, also trains on Cantonese alone, so it most likely loses Mandarin too. We have not tested that. You can [give the language back](other-languages.md#giving-a-finished-model-one-language-back).
 
 ## Our first checks for Mandarin were wrong
 
-- **What happened.** We first compared what two recognisers wrote. v0.0.5 had about 4 and 10 more wrong characters in 100 than the base. Our limit was 5, so Mandarin failed. But that looks like a small loss, and it was a whole language. Mandarin and Cantonese are written with the same characters, so the text does not show which one was spoken. Two extra checks were there to show it, and both were wrong. In one, Whisper named the language right for only 1 of 24 recordings of people speaking Cantonese.
-- **How we found out.** The same test held recordings of people, and we knew their language. Whisper failed on them. We then tried SenseVoice. It was right for all 72 recordings of people speaking either language.
-- **Why we missed it.** We had not tried the two checks on such recordings before the test. That takes about a minute.
+- **What happened.** We first compared what two recognisers wrote. By one recogniser v0.0.5 had about 4 more wrong characters in 100 than the base, and by the other about 10. Our limit was 5 for each of them, so Mandarin failed. But 10 in 100 looks like a small loss, and it was a whole language. Mandarin and Cantonese are written with the same characters, so the text does not show which one was spoken. Two extra checks were there to show it, and both were wrong. In one, Whisper named the language right for only 1 of 24 recordings of people speaking Cantonese.
+- **How we found out.** The same test held recordings of people, and we knew their language. Whisper called nearly all of them Mandarin, the Cantonese ones too. We then tried SenseVoice. It was right for all 72 recordings of people speaking either language.
+- **Why we missed it.** Before the test, we had not tried either check on clips whose answer we knew. That takes about a minute.
 - **What fixed it.** We use SenseVoice, on formal sentences only. Everyday Cantonese wording misleads it: of 34 such clips that a listener heard as Mandarin, it was right for 18.
 - **In your build:** try every new check on clips whose answer you know: some that must pass and some that must fail. `python src/release_gate.py --self-test` shows how the gate does it.
 
 ## Long sentences lose their last words
 
-- **What happened.** We advised pieces of up to 45 characters, and some long pieces stop early. In ten other languages, both recognisers missed the end of 13 of 528 clips from v0.0.6's 8-bit file, and of none from the base. In Cantonese we read three stories, the long pieces many times. Both recognisers missed the end of 7 of v0.0.5's 530 clips of pieces over 35 characters, and of none of its 219 clips of shorter pieces. Some pieces failed more than once, so this is not how often you would meet it.
+- **What happened.** We advised pieces of up to 45 characters, and some long pieces stop early. In ten other languages, both recognisers missed the end of 13 of 528 clips from v0.0.6's 8-bit file, and of none from the base. In Cantonese the model read three stories aloud, cut into pieces, and it read the long pieces many times. A clip is one reading of one piece. Both recognisers missed the end of 7 of v0.0.5's 530 clips of pieces over 35 characters, and of none of its 219 clips of shorter pieces. One piece alone failed 4 times, and the long pieces were read more often than the short ones, so this is not how often you would meet it.
 - **How we found out.** We read the results clip by clip, after every language had passed.
 - **Why we missed it.** One lost ending hardly moves an average, and the gate counts skipped text only from four characters up.
 - **What fixed it.** Nothing yet. The likely cause is short training clips: half are under 4.1 seconds, and 48 of about 62,600 are over 12. We have not tested that.
-- **In your build:** keep a piece under about 10 seconds, or 35 Cantonese characters with punctuation. Set `chunk_hi = 35` under `[eval]` in `recipe.toml`, or give `src/render_story.py` `--hi 35`. This lowers the risk only. `recipe.py card` counts all dropped characters together, and nothing here counts lost endings by themselves, so listen to the ends of your longest pieces.
+- **In your build:** keep a piece under about 10 seconds, or 35 Cantonese characters with punctuation. Set `chunk_hi = 35` under `[eval]` in `recipe.toml`, or give `src/render_story.py` `--hi 35`. This lowers the risk only. `recipe.py card` counts all dropped characters together, and nothing here counts the lost endings of long pieces by themselves, so listen to the ends of your longest pieces.
 
 ## The 4-bit file came out too early
 
@@ -57,7 +57,7 @@ The most costly mistake comes first. "The base" is Qwen's public model, before o
 
 ## You cannot rebuild our exact Mandarin
 
-- **What happened.** We trained it inside our own copy of v0.0.5. A copy made from the public files differs in its last digits, so training on it gives a slightly different Mandarin.
+- **What happened.** We trained it inside our own copy of v0.0.5. A copy made from the public files differs in its last digits, so training on it gives another result than ours.
 - **How we found out.** We ran the whole recipe from public files before the release.
 - **Why we missed it.** From our own copy, every file repeats exactly.
 - **What fixed it.** Nothing yet: that copy is not published. [Two rebuilt files](rebuild-v0.0.6.md#does-the-rebuilt-mandarin-work) passed the recognisers' check, and nobody has listened to them.
@@ -73,10 +73,10 @@ The most costly mistake comes first. "The base" is Qwen's public model, before o
 
 ## An averaged voice was flatter
 
-- **What happened.** After v0.0.1 we stored the voice as the average of many clips. In those builds, which we did not release, the range between loud and soft speech became 2.6 dB smaller.
-- **How we found out.** We swapped only the stored voice between two models, and the change went with it.
+- **What happened.** After v0.0.1 we stored the voice as the average of many clips. In those builds, which we did not release, the range between loud and soft speech was about 2 dB smaller.
+- **How we found out.** We swapped only the stored voice between two models, and the change went with it. The average alone made v0.0.1's own range 2.6 dB smaller.
 - **Why we missed it.** We had no gate yet. Its test A7 now measures this.
-- **What fixed it.** One chosen clip fixed most of it, and the released voice uses that. But v0.0.5 and v0.0.6 still have a range 1.4 dB narrower than v0.0.1's. Test A7 refuses that, and we [set the test aside](release-gate.md) for the release. We do not know the cause. Our GGUF page for v0.0.5 gave the 1.4 dB and still said that it passed every release test, and that was wrong. One clip is no rule either: for our second voice, three single clips did no better than the average.
+- **What fixed it.** Storing the voice from one clip again brought the whole range back in the two builds where we tried it, and the released voice uses that clip. But v0.0.5 was trained later, and it and v0.0.6 still have a range 1.4 dB narrower than v0.0.1's. Test A7 refuses that, and we [set the test aside](release-gate.md) for the release. We do not know the cause. Our GGUF page for v0.0.5 gave the 1.4 dB and still said that it passed every release test, and that was wrong. One clip is no rule either: for our second voice, three single clips did no better than the average.
 - **In your build:** give each voice one clip in `[bake].voice_audio`, then try a list, and compare by ear. On the 1.7B base, also leave `VOICE_SOURCE` unset, or the recipe copies our voice over yours.
 
 ## What we tried that did not work
