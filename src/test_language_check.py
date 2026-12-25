@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Every language before a release: `recipe.py languages` from the sentences to the records, on made-up models.
 
-    python src/test_language_check.py                 all of it, about two minutes
+    python src/test_language_check.py                 all of it, two to five minutes
     python src/test_language_check.py Rule Names      only those classes
 
 No card, no download and nobody's sentences: every one here was made up for this test. The models and the recognisers are

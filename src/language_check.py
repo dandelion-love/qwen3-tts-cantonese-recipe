@@ -4,7 +4,7 @@
 voice, and recognisers write down what they hear. src/language_rule.py turns their errors into one word for each language.
 
     python recipe.py languages                   the whole check, with recipe.toml's paths and numbers
-    python src/test_language_check.py            the same code on made-up models: no card, no download, about two minutes
+    python src/test_language_check.py            the same code on made-up models: no card, no download, two to five minutes
 
 WHAT IT RUNS, in this order:
 
