@@ -30,6 +30,7 @@ v0.0.5 was trained on Cantonese alone and lost the base's Mandarin, most likely 
 - **Your Cantonese stays as it was.** The row is the only thing that changes. The export is compared with your model byte for byte, and so is each converted file, before the quantising to 4 bits. `row-choose` also reads six sentences in Cantonese with the row and without it, and stops if one sample differs. A sentence that differs is read once more by both before that.
 - **Disk.** 20 GB have to be free when it starts. A stopped run needs less by what the row has written already. The most in use at one time is about 15 GB, and about 11 GB stay: your model with the row, its converted files, and the two that `row-start` made. You can delete the last two after the test. What needs them later makes them again: `run` does it by itself, and a stage that you start by hand says to run `row-start` first.
 - **Another bake.** After a second `bake`, give the `run` command again. It sees that the model has changed, and makes the clips, the row and the converted files again: about an hour, by the estimates above. `convert` by itself refuses, because the row belongs to the model from before. A changed setting in the `[language_row]` tables is seen in the same way, and the stages that depend on it run again.
+- **A second build.** Give it another `RECIPE_WORK` and another `key` under `[convert]`. The converted files are filed under the key, so two builds with one key overwrite each other's. `run` notices that and makes its own again, which takes time.
 
 ### What you have to download for it
 
@@ -94,6 +95,29 @@ add = false
 `run` then leaves out the `row-` stages, and says at its start and at its end that Mandarin is most likely lost. (With [a plan for other languages](#training-other-languages-beside-the-cantonese) it says instead that nobody knows which ones are kept.) It still ends with the test of every language. If Mandarin is lost, that test rejects the files, so the run ends with an error. The files are finished all the same. To publish them as they are, [write down that you do](release-gate.md#is-it-ready).
 
 If you turn the setting on later, the same command adds the row to the finished model without training it again.
+
+### If the run rejects a file at its end
+
+**With the settings as they are, expect this for the 4-bit file.** v0.0.6's 4-bit file was rejected for Japanese and Portuguese, and Italian was not shown. Its Mandarin passed. The 8-bit file passed in all ten languages of the base ([the table](release-gate.md#every-language)). A fresh build has the same kind of training and the same 4-bit step, so it will likely end in the same way. No fresh build has been through this test yet.
+
+The message names each rejected file with its languages, the files that passed, and which file to use for a rejected language. It says that Mandarin or Cantonese is not affected only if every file passed in it; for Cantonese that takes `BASELINE_GGUF`. The same command ends with the same error again, because the files are the same.
+
+**The files are finished.** The 8-bit file is the one to use for the languages that the 4-bit file lost. Then choose one:
+
+- **Keep both files, and say so.** Our release did this: v0.0.6 has both files, and its model page tells you to use the 8-bit file for Japanese, Portuguese and Italian. `run` still ends with the error. For [`recipe.py ready`](release-gate.md#is-it-ready), write the decision into `recipe.toml`, one entry for each language that is rejected or not shown:
+
+  ```toml
+  [[set_aside]]
+  test = "languages"
+  part = "japanese"
+  voice = "hk_voice_343"
+  files = ["<the first 12 digits or more of the 4-bit file's sha256>"]
+  reason = "Use the 8-bit file for Japanese. The model page says so."
+  ```
+
+- **Make no 4-bit file.** Set `q4_0 = false` under `[convert]` and give the same command again. Only `convert` and the last checks run again.
+
+If the 8-bit file is rejected too, the training or the row did it, and not the 4-bit step. Keep the language [by one of the other ways](#keeping-the-other-languages), or say on the model page that it is lost. Do not loosen the test's numbers: it tries itself on made-up builds before every use, and refuses numbers that let a lost language through.
 
 ### What is not proven
 

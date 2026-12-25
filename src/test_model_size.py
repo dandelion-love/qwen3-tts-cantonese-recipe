@@ -33,6 +33,7 @@ def make_recipe(work: Path, train: dict | None = None, bake: dict | None = None,
 def write_export(work: Path, cfg: dict) -> Path:
     d = work / "train" / "spk" / "final_merged"
     d.mkdir(parents=True)
+    (d / "model.safetensors").write_bytes(b"weights")
     (d / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
     return d
 

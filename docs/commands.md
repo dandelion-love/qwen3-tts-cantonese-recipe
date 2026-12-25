@@ -112,9 +112,12 @@ and `published` tables.
   then the run ends with an error that says nobody has checked their languages.
 - **Resume.** A stage is finished when `records/<stage>.json` exists and was written by the same profile. A rerun
   skips finished stages, but never `check` and the last checks (`verify`, `row-verify`, `languages`). The `row-` stages and `convert`
-  also count as finished only for the model and the settings that they were made with. So another `seed` under
+  also count as finished only for the model and the settings that they were made with, and only while the files that they made are
+  there and unchanged. A file of the `row-` stages that nothing needs any more may be gone. So another `seed` under
   `[language_row.train]` makes `row-train`, `row-choose` and `convert` again, `add` makes `convert` again, and a second `bake` makes
-  all of them again but `row-lines`. For any other skipped stage it prints a note when `recipe.toml` has changed since. The first stage that fails stops the run, which prints that stage's log.
+  all of them again but `row-lines`. A converted file that is damaged or deleted is made again. For any other skipped stage it prints a note when something in `recipe.toml` has changed
+  since, outside `[language_row]` and `[convert]`. For a new training, give a new `RECIPE_WORK` and another `key` under `[convert]`: the converted files are filed
+  under the key, not in `RECIPE_WORK`. The first stage that fails stops the run, which prints that stage's log.
 - **Convert.** It writes the q8_0 talker. With `[convert].q4_0 = true` it also writes a Q4_0 talker from the q8_0
   file, using the vendored `scripts/cp_requant.py`. Only the transformer blocks' linear weights become Q4_0; heads,
   embeddings and norms stay q8_0. It then writes `SHA256SUMS`. The 4-bit file
@@ -130,7 +133,8 @@ and `published` tables.
   Q4_0 talker from the published q8_0 file alone, and compares it with the published Q4_0's sha256.
 
 - **Languages.** The last stage tests every language of every file that `convert` made. A lost language ends the run with an
-  error, each time that you give the command. The files stay. A language that is "not shown" is no error, and the run names it.
+  error, each time that you give the command. The files stay. **Expect that for the 4-bit file:** v0.0.6's was rejected for Japanese and Portuguese, while the
+  8-bit file passed. [What the message says and what you can do](other-languages.md#if-the-run-rejects-a-file-at-its-end). A language that is "not shown" is no error, and the run names it.
 
 The `1_7b` profile's release hashes are not recorded yet: this recipe without the register filter has not been
 released. `verify` reports its talkers as "not recorded" until they are.

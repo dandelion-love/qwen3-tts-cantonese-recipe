@@ -27,6 +27,11 @@ other nine languages are left as the training left them. With nothing changed an
 lost one ends it with an error. No person has judged the Mandarin of a new build, and this whole way has not yet been run on a graphics card:
 [what is not proven](docs/other-languages.md#what-is-not-proven).
 
+**Expect the run to end with an error about the 4-bit file.** In our test of v0.0.6, the 4-bit file was rejected for Japanese and Portuguese, and Italian stayed
+unclear. The 8-bit file passed in all of the base's ten languages. A fresh build is trained and made smaller in the same way, so the same is likely for yours. That error comes last, and nothing is
+lost: both files are finished, and the message says which file was rejected for which language and whether Mandarin and Cantonese passed. For the rejected
+languages use the 8-bit file. [What you can do then, and what our release did](docs/other-languages.md#if-the-run-rejects-a-file-at-its-end).
+
 `run` checks the profile's pinned inputs first (base model revision, trainer, runtime, seed, and each set's selection
 once selected), and refuses an unpinned one by name. It also looks for the downloads and paths that the later stages need, names those that are not there, and starts nothing
 while the files cannot be made without them. It writes `qwen-talker-<key>-q8_0.gguf`, the Q4_0 talker made

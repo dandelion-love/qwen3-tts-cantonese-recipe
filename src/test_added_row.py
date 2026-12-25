@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """A language's own row, from the sentences to the last check: every row-* stage on a small made-up model.
 
-    python src/test_added_row.py                 all of it, under a minute on a free machine
+    python src/test_added_row.py                 all of it, a few minutes
     python src/test_added_row.py Lines Clips     only those classes
 
 On the processor, and nothing to download. Every sentence here was made up for this test. WholeRun drives recipe.py itself
@@ -851,6 +851,10 @@ class WholeRun(Case):
                 self.assertIn(words, "\n".join(built(change, cfg)[0]))
 
 
+def recipe_start(cache: Path) -> Path:
+    return cache / "recipe-h1-row-start" / "qwen-talker-recipe-h1-row-start-q8_0.gguf"
+
+
 @unittest.skipIf(MISSING, MISSING)
 class OwnRow(Case):
     """`run --profile 1_7b` from the baked model to the end: no adapter, hash or list of clips of ours, and another voice than ours."""
@@ -996,25 +1000,136 @@ class OwnRow(Case):
         self.assertEqual((len(self.checked), self.rec("row-choose")["choice"]["step"]), (1, 2))
         self.assertEqual(sorted(x.name for x in self.trained.iterdir()), self.there)
 
-    def test_6_after_another_bake_the_new_voice_is_what_is_converted(self):
+    def bake(self, work, again=True) -> Path:
+        """`bake` writes into the export: the same folder, another vector for each voice. again=False: the first bake's vectors."""
         from safetensors.torch import load_file, save_file
+        if again and not (new := self.at / "baked-again").exists():
+            shutil.copytree(self.trained, new, symlinks=True)
+            w = load_file(self.trained / "model.safetensors")
+            w[rp.TABLE][3000:3002] += 1
+            save_file(w, new / "model.safetensors", metadata={"format": "pt"})
+        link = self.at / work / "train" / "spk" / "final_merged"
+        link.unlink()
+        link.symlink_to(self.at / "baked-again" if again else self.trained, target_is_directory=True)
+        return link
+
+    def read_by(self, work) -> set[str]:
+        """The files that made the clips which the row learns from."""
+        return {json.loads(f.read_text(encoding="utf-8"))["made_by"] for f in (self.at / work / "row" / "clips" / "made").glob("*.json")}
+
+    def files(self) -> tuple[Path, Path]:
+        return self.cache / "recipe-h1" / "qwen-talker-recipe-h1-q8_0.gguf", self.cache / "recipe-h1-q4_0" / "qwen-talker-recipe-h1-q4_0.gguf"
+
+    def seed(self, n, **row) -> dict:
+        cfg = copy.deepcopy(self.config)
+        cfg["language_row"].update(row)
+        cfg["language_row"]["train"]["seed"] = n
+        return cfg
+
+    STOPS = staticmethod(lambda *a: (_ for _ in ()).throw(SystemExit("stopped")))
+
+    def damage(self, f):
+        whole = f.read_bytes()
+        f.write_bytes(whole[:-1] + bytes([whole[-1] ^ 1]))
+        return whole
+
+    def test_a_stopped_convert_or_a_changed_file_is_not_taken_for_finished(self):
+        self.assertEqual(self.go("half"), "", self.said[-2000:])
+        good = [f.read_bytes() for f in self.files()]
+
+        def whole_again(what):
+            with self.subTest(what):
+                self.assertEqual(self.go("half"), "", self.said[-2000:])
+                self.assertNotIn("=== convert: finished", self.said)
+                self.assertEqual([f.read_bytes() for f in self.files()], good)
+                for f in self.files():
+                    self.assertIn(f"{rp.sha256(f)}  {f.name}", (self.files()[0].parent / "SHA256SUMS").read_text())
+        for what, cfg in (("without the row", self.seed(1, add=False)), ("another seed", self.seed(2))):
+            with mock.patch.object(cp_requant, "main", self.STOPS):             # after the 8-bit file, before the 4-bit one
+                self.assertIn("run stopped at convert: stopped", self.go("half", cfg))
+            self.assertNotEqual(self.files()[0].read_bytes(), good[0])
+            whole_again(what)
+        for f in self.files():
+            f.unlink()
+            whole_again(f"{f.name} is gone")
+            self.damage(f)                                                      # one bit, and the converter's own note still fits
+            whole_again(f"{f.name} is damaged")
+        self.assertEqual((self.go("half"), self.said.count("finished already")), ("", 12))
+        # A damaged file of the training or of row-start is made again when something needs it, not used.
+        run = Path(self.rec("row-train")["runs"]["seed-1"]["run"])
+        state, start = run / "step-000004" / tr.R.STATE_FILE, recipe_start(self.cache)
+        was = self.damage(state), self.damage(start)
+        self.assertEqual((self.go("half"), self.said.count("finished already")), ("", 12))
+        cfg = copy.deepcopy(self.config)
+        cfg["language_row"]["choice"]["seed_word"] = "another"
+        self.assertEqual(self.go("half", cfg), "", self.said[-2000:])
+        self.assertEqual((state.read_bytes(), start.read_bytes()), was)
+
+    def test_b_the_clips_are_read_by_the_base_that_is_asked_for_now(self):
+        # BASE_VOICE_GGUF named a trained model by mistake, and is then taken away.
+        self.go("given", stop_at="row-lines")
+        base = rp.sha256(Path(self.rec("row-start")["base_voice"]))
+        (wrong := self.at / "wrong").mkdir()
+        shutil.copy(recipe_start(self.cache), wrong)
+        self.go("given", stop_at="row-choose", base_voice_gguf=str(wrong))
+        self.assertEqual(self.read_by("given"), {rp.sha256(recipe_start(self.cache))})
+        self.assertEqual(self.go("given"), "", self.said[-2000:])
+        self.assertEqual(self.read_by("given"), {base})
+        # row-start of a second bake is stopped after its first file, and the first bake comes back.
+        self.bake("given")
+        with mock.patch.object(base_voice, "main", self.STOPS):
+            self.assertIn("run stopped at row-start: stopped", self.go("given"))
+        self.bake("given", again=False)
+        self.assertEqual(self.go("given", self.seed(2)), "", self.said[-2000:])
+        self.assertIn("=== row-start\n", self.said)
+        self.assertEqual(self.read_by("given"), {base})
+
+    def test_c_two_builds_in_one_folder_of_converted_files(self):
+        self.assertIn("run stopped at row-clips: stopped", self.go("first-build", stop_at="row-clips"))
+        base = rp.sha256(Path(self.rec("row-start")["base_voice"]))
+        self.go("second-build", stop_at="row-start")
+        self.bake("second-build")
+        self.assertEqual(self.go("second-build"), "", self.said[-2000:])
+        two = self.files()[0].read_bytes()
+        self.assertIn("the files of row-start are gone, or are no longer the ones that it made", self.go("first-build", only=("row-clips",)))
+        self.assertEqual(self.go("first-build", only=("row-start",)), "")                # by hand, as that says
+        self.assertEqual(self.go("first-build"), "", self.said[-2000:])
+        self.assertEqual(self.read_by("first-build"), {base})
+        one = self.files()[0].read_bytes()
+        self.assertNotEqual(one, two)
+        for work, own in (("second-build", two), ("first-build", one)):                          # each gets its own file back
+            self.assertEqual(self.go(work), "", self.said[-2000:])
+            self.assertEqual(self.files()[0].read_bytes(), own)
+
+    def test_d_a_build_that_an_earlier_version_finished_stays_finished(self):
+        """Its records have no hashes of the row's files and no settings of `convert` in `made_of`. The model is a link here."""
+        self.assertEqual(self.go("old", one_by_one=True), "", self.said[-2000:])
+        for s in (*recipe.ROW_STAGES, "convert"):
+            rec = self.rec(s)
+            for k in ("files", "settings_sha256"):
+                rec.pop(k, None)
+            for k in ("BASE_VOICE_GGUF", "base with your voice", "key", "quant", "q4_0"):
+                rec["made_of"].pop(k, None)
+            (self.at / "old" / "records" / f"{s}.json").write_text(json.dumps(rec), encoding="utf-8")
+        note = self.at / "old" / "languages" / "base-voice.json"
+        note.write_text(json.dumps({k: v for k, v in json.loads(note.read_text()).items() if k != "sha256"}))
+        for s in recipe.RUN_ORDER[1:recipe.RUN_ORDER.index("row-start")]:
+            (self.at / "old" / "records" / f"{s}.json").write_text(json.dumps({"stage": s, "profile": "1_7b", "sets": {}, "train": {}, "weights_sha256": {}}))
+        self.assertEqual((self.go("old"), self.said.count("finished already")), ("", 12))
+        self.assertEqual(self.go("old", self.seed(2)), "", self.said[-2000:])     # and it can still be changed
+        self.assertEqual((self.go("old", self.seed(2)), self.said.count("finished already")), ("", 12))
+
+    def test_6_after_another_bake_the_new_voice_is_what_is_converted(self):
+        from safetensors.torch import load_file
         self.assertEqual(self.go("bake"), "", self.said[-2000:])
         old = Path(self.rec("row-train")["runs"]["seed-1"]["run"])
-        # `bake` writes into the export: the same folder, another vector for each voice.
-        shutil.copytree(self.trained, new := self.at / "baked-again", symlinks=True)
-        w = load_file(self.trained / "model.safetensors")
-        w[rp.TABLE][3000:3002] += 1
-        save_file(w, new / "model.safetensors", metadata={"format": "pt"})
-        link = self.at / "bake" / "train" / "spk" / "final_merged"
-        link.unlink()
-        link.symlink_to(new, target_is_directory=True)
+        w = load_file(self.bake("bake") / "model.safetensors")
         self.assertIn("row-choose was made for something else", self.go("bake", only=("convert",)))
         self.assertEqual(self.go("bake"), "", self.said[-2000:])
         self.assertTrue(load_file(self.at / "bake" / "row" / "model" / "model.safetensors")[rp.TABLE][3000:3002].equal(w[rp.TABLE][3000:3002]))
         self.assertNotEqual(Path(self.rec("row-train")["runs"]["seed-1"]["run"]), old)
         base = rp.sha256(Path(self.rec("row-start")["base_voice"]))
-        clips = [json.loads(f.read_text(encoding="utf-8"))["made_by"] for f in (self.at / "bake" / "row" / "clips" / "made").glob("*.json")]
-        self.assertEqual(set(clips), {base})                                # none is left of the old voice
+        self.assertEqual(self.read_by("bake"), {base})                      # none is left of the old voice
         self.assertEqual(self.go("bake", one_by_one=True), "", self.said[-2000:])
 
     def test_7_the_files_of_row_start_may_be_deleted(self):

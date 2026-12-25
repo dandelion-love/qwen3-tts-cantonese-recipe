@@ -312,11 +312,17 @@ class Asked(Case):
                 if name == stop_at:
                     raise SystemExit("no")
                 rec = languages(r) if name == "languages" else {"model_sha256": {"m": json.dumps(recipe.made_of(r, name))}} if name == "row-choose" else {}
-                if name == "row-start":
-                    rec = {"base_voice": str(recipe.row_file(r, "base"))}
-                    for x in ("start", "base"):
-                        recipe.row_file(r, x).parent.mkdir(parents=True, exist_ok=True)
-                        recipe.row_file(r, x).write_text(x)
+                of = recipe.made_of(r, name)
+                if name == "train-spk" and not recipe.model_id(recipe.export_dir(r)):
+                    self.model()
+                files = {"row-start": [recipe.row_file(r, x) for x in ("start", "base")], "convert": [Path(t["talker"]) for t in recipe.made_files(r)]}.get(
+                    name, [r.work / "row" / f"{name}.made"] if name in recipe.ROW_STAGES else [])
+                for f in files:
+                    f.parent.mkdir(parents=True, exist_ok=True)
+                    f.write_text(f.name if name == "row-start" else json.dumps([f.name, of]))
+                if files:
+                    rec = {**rec, "base_voice": str(files[-1]), **({"sha256": {f.name: recipe.file_id(f) for f in files}, **r.cfg["convert"]}
+                                                                   if name == "convert" else {"files": recipe.hashes(r, *files)})}
                 of = recipe.made_of(r, name)
                 r.record_quiet(name, {**rec, **({"made_of": of} if of is not None else {})})
                 if rec.get("vetoed"):
@@ -431,9 +437,73 @@ class Asked(Case):
             self.assertEqual(self.run_all(self.recipe(seed(n))), ["check", "row-start", "row-train", "row-choose", "convert", "verify", "languages"])
         r = self.recipe(seed(4))
         both[0].unlink()
-        self.refused("row-start` first", recipe.stage_convert, r)
+        self.refused("the files of row-start are gone", recipe.stage_convert, r)
         for s in ("row-clips", "row-choose"):
-            self.refused("the files of row-start are gone", recipe.STAGES[s], r)
+            self.refused("the files of row-start are gone, or are no longer the ones that it made: run `recipe.py row-start", recipe.STAGES[s], r)
+
+    def test_files_that_are_gone_or_changed_are_made_again_if_something_needs_them(self):
+        r, last = self.recipe(), ["verify", "languages"]
+        self.run_all(r)
+        for s in recipe.ROW_STAGES:                         # nothing needs them after the end
+            for f in json.loads((r.work / "records" / f"{s}.json").read_text(encoding="utf-8"))["files"]:
+                Path(f).unlink()
+        self.assertEqual(self.run_all(self.recipe()), ["check", *last])
+        table = lambda name, **k: lambda cfg: cfg["language_row"][name].update(**k)  # noqa: E731
+        self.assertEqual(self.run_all(self.recipe(table("choice", margin=0.04))), ["check", *recipe.ROW_STAGES, "convert", *last])
+        q8, q4 = (Path(t["talker"]) for t in recipe.made_files(r))
+        same = self.recipe(table("choice", margin=0.04))
+        for f in (q8, q4):
+            for change in (f.unlink, lambda f=f: f.write_text("another build's")):
+                change()
+                self.assertFalse(recipe.done(same, "convert"))
+                self.assertEqual(self.run_all(same), ["check", "convert", *last])
+        with mock.patch.object(recipe, "sha256", side_effect=recipe.sha256) as reads:       # each file is read once in a run
+            recipe._READ.clear()
+            self.run_all(same)
+        read = [str(c.args[0]) for c in reads.call_args_list if str(c.args[0]).endswith((".gguf", ".safetensors"))]
+        self.assertEqual((len(read), len(set(read))), (5, 5))         # the trained model and four converted files
+
+    def test_convert_s_own_settings_are_compared(self):
+        for add in (True, False):
+            base = lambda cfg, **k: (cfg["language_row"].update(add=add), cfg["convert"].update(**k))  # noqa: E731
+            self.run_all(self.recipe(base))
+            for change in ({"q4_0": False}, {"key": "mine"}):
+                with self.subTest(add=add, **change):
+                    self.assertFalse(recipe.done(self.recipe(lambda cfg: base(cfg, **change)), "convert"))
+            self.assertTrue(recipe.done(self.recipe(base), "convert"))
+
+    def test_a_note_only_when_something_else_than_the_row_and_the_conversion_changed(self):
+        self.run_all(self.recipe())
+        for what, change, n in (("the row's seed", lambda cfg: cfg["language_row"]["train"].update(seed=2), 0), ("the key", lambda cfg: cfg["convert"].update(key="mine"), 0),
+                                ("the training", lambda cfg: cfg["train"].update(seed=99), 6)):
+            with self.subTest(what):
+                self.run_all(self.recipe(change))
+                self.assertEqual((self.error, self.said.count("NOTE c.json has changed since")), ("", n))
+        self.assertIn("give a new RECIPE_WORK, and another `key` under [convert], or the new build overwrites this one's converted files", self.said)
+        f = self.dir / "work" / "records" / "sets.json"             # one that an earlier version wrote
+        f.write_text(json.dumps({k: v for k, v in json.loads(f.read_text(encoding="utf-8")).items() if k != "settings_sha256"}), encoding="utf-8")
+        self.run_all(self.recipe(lambda cfg: cfg["language_row"]["train"].update(seed=3)))
+        self.assertEqual(self.said.count("If it is only under [language_row] or [convert], you have nothing to do"), 1)
+
+    def test_a_trained_model_that_is_gone_is_named_in_a_sentence(self):
+        for change in (lambda cfg: None, self.ALONE):
+            r = self.recipe(change)
+            self.run_all(r)
+            shutil.rmtree(recipe.export_dir(r))
+            self.assertEqual(self.run_all(self.recipe(change)), [])
+            self.assertIn(f"nothing was started, because the run would stop later: the trained model is gone: {recipe.export_dir(r)} has no model.safetensors and no config.json", self.error)
+            self.refused("the trained model is gone", recipe.stage_convert, r)
+            shutil.rmtree(self.dir / "work")
+        self.refused("the trained model is gone", recipe.STAGES["row-start"], self.recipe())
+
+    def test_a_base_voice_that_names_nothing_is_one_of_the_missing_things(self):
+        r = self.recipe(base_voice_gguf=self.dir / "nowhere", sidon_models="")
+        self.assertEqual(self.run_all(r), [])
+        for x in ("BASE_VOICE_GGUF (the untouched base with your voice) names no file that can be used", "SIDON_MODELS"):
+            self.assertIn(x, self.error)
+        self.run_all(self.recipe(self.ALONE))                       # without the row, only the check at the end needs it
+        files, check = recipe.lacks(self.recipe(self.ALONE, base_voice_gguf=self.dir / "nowhere"))
+        self.assertEqual((files, "BASE_VOICE_GGUF" in check[0]), ([], True))
 
     def test_a_stop_of_the_row_s_stages_names_the_ways_on(self):
         mine = self.recipe()
@@ -475,7 +545,7 @@ class Asked(Case):
         for words, r, away in (
                 ("CV_ZHHK_MDC_ARCHIVE (the Common Voice zh-HK archive, which has the row's sentences) is not set", self.recipe(zhhk_mdc_archive=""), {}),
                 ("CV_ZHHK_MDC_ARCHIVE (the Common Voice zh-HK archive, which has the row's sentences) names", self.recipe(zhhk_mdc_archive=self.dir / "gone"), {}),
-                ("the voice hk_voice_343 and hk_voice_777 ([bake].voices) comes from nowhere. For your own voice, name clips of it in [bake].voice_audio",
+                ("the voices hk_voice_343 and hk_voice_777 ([bake].voices) come from nowhere. For your own voice, name clips of it in [bake].voice_audio",
                  self.recipe(voice_source=""), {}), ("VOICE_SOURCE (a finished model whose voices are copied) names", self.recipe(voice_source=self.dir / "gone"), {}),
                 ("the voice hk_voice_777 ([bake].voices) comes from nowhere", self.recipe(audio(here), voice_source=""), {}),
                 (f"[bake].voice_audio.hk_voice_343 names {here}.gone, which is not there", self.recipe(audio(here, f"{here}.gone")), {}),

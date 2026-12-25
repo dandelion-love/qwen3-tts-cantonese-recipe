@@ -43,6 +43,8 @@ The rule tries itself too, before every use: `[languages.rule]` has to give the 
 | v0.0.6, 8-bit | | | all ten |
 | v0.0.6, 4-bit | Japanese, Portuguese | Italian | the other seven |
 
+So a build made with this recipe will likely have its 4-bit file rejected as well. [What you can do then](other-languages.md#if-the-run-rejects-a-file-at-its-end).
+
 **What it cannot hear.** A pass means that two programs could read the words back. It does not mean that a speaker would like them.
 
 - An accent, a wrong tone, a click, a clipped consonant, or a voice that no longer sounds like itself. Recognisers forgive those. Only a listener who speaks the language can say.

@@ -165,7 +165,7 @@ class Recipe:
 
     def record(self, stage: str, rec: dict) -> None:
         rec = {"stage": stage, "finished": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "recipe_commit": code_commit(),
-               "config_sha256": sha256(self.config_path), "profile": self.profile, **rec}
+               "config_sha256": sha256(self.config_path), "settings_sha256": settings_id(self), "profile": self.profile, **rec}
         if self.dry:
             return
         print(json.dumps(rec, indent=1, ensure_ascii=False, default=str))
@@ -197,9 +197,29 @@ def sha256(p: Path) -> str:
     return h.hexdigest()
 
 
+_READ = {}                                          # a model is 4 GB: a file is read once in a run, and again when it has changed
+
+
+def file_id(f: Path) -> str | None:
+    """A file's sha256, or None when it is not there."""
+    if not Path(f).is_file():
+        return None
+    at = Path(f).stat()
+    key = (str(Path(f).resolve()), at.st_ino, at.st_size, at.st_mtime_ns)
+    if key not in _READ:
+        _READ[key] = sha256(f)
+    return _READ[key]
+
+
 def weights_sha256(d: Path) -> dict[str, str]:
     """sha256 of every *.safetensors in a checkpoint directory: what a stage's weights are, for verify."""
-    return {f.name: sha256(f) for f in sorted(Path(d).glob("*.safetensors"))}
+    return {f.name: file_id(f) for f in sorted(Path(d).glob("*.safetensors"))}
+
+
+def settings_id(r: Recipe) -> str:
+    """One sha256 for the settings, but for those that their own stages compare (`made_of`)."""
+    own = () if "candidates" in r.prof else ("language_row", "convert")
+    return hashlib.sha256(json.dumps({k: v for k, v in r.cfg.items() if k not in own}, sort_keys=True, default=str).encode()).hexdigest()
 
 
 def code_commit() -> str:
@@ -557,6 +577,13 @@ def export_dir(r: Recipe) -> Path:
     return r.work / "train" / "spk" / "final_merged"
 
 
+def need_export(r: Recipe) -> None:
+    """Refuses, in a sentence, when the trained model is not there."""
+    if gone := [f for f in ("model.safetensors", "config.json") if not (export_dir(r) / f).is_file()]:
+        raise SystemExit(f"the trained model is gone: {export_dir(r)} has no {' and no '.join(gone)}, and what is still to be done starts from it. Put it back, "
+                         "or train it again in a new RECIPE_WORK, with another `key` under [convert]")
+
+
 def gguf_dir(r: Recipe) -> Path:
     cache = Path(os.environ.get("QWEN_TTS_GGUF_CACHE", os.path.expanduser("~/.qwen-tts-gguf")))
     return cache / r.cfg["convert"]["key"]
@@ -630,15 +657,19 @@ def stage_convert(r: Recipe) -> None:
         if not record_of(r, "row-choose"):
             raise SystemExit("the model that is converted has a Mandarin row, and there is none yet: run the stages row-start to row-choose first "
                              "(docs/commands.md), or set [language_row].add = false for Cantonese alone")
+        need_export(r)
         row_rec(r, "row-choose")                    # refuses the row of another model, or of other settings
-        if c["quant"] == "q8_0" and not row_file(r, "start").is_file():
-            raise SystemExit(f"{row_file(r, 'start')} is gone, and the converted file is compared with it: run `recipe.py row-start` first")
+        if c["quant"] == "q8_0":                    # the converted file is compared with the one without the row
+            row_rec(r, "row-start")
     if not r.dry:
+        need_export(r)
         cfg = json.loads((model / "config.json").read_text(encoding="utf-8"))
         require_size(cfg, model_size(r), model)    # Studio's converter defaults a missing size to 0b6
         require_voices(r, model, cfg)
-    r.run("convert", [r.py, SRC / "gguf_backend.py", "--convert", model, "--key", c["key"], "--quant", c["quant"]])
     q8 = gguf_dir(r) / f"qwen-talker-{c['key']}-{c['quant']}.gguf"
+    if not r.dry:
+        q8.unlink(missing_ok=True)                  # the converter keeps a file that it finds, damaged or not
+    r.run("convert", [r.py, SRC / "gguf_backend.py", "--convert", model, "--key", c["key"], "--quant", c["quant"]])
     made = [q8]
     if adds_row(r) and c["quant"] == "q8_0":    # row-start converted the model without the row to this type
         r.run("convert", only_row_command(r, q8))
@@ -661,7 +692,7 @@ def stage_convert(r: Recipe) -> None:
             if not f.is_file():                     # verify reports it as missing
                 print(f"WARNING convert: {f} was not written")
         files = [f for f in made if f.is_file()] + sorted(gguf_dir(r).glob("qwen-tokenizer-*.gguf"))
-        sums = {f.name: sha256(f) for f in files}
+        sums = {f.name: file_id(f) for f in files}
         if gguf_dir(r).is_dir():                    # the converter makes it; never created here
             (gguf_dir(r) / "SHA256SUMS").write_text("".join(f"{h}  {n}\n" for n, h in sums.items()), encoding="utf-8")
         rec["sha256"] = sums
@@ -984,6 +1015,24 @@ def base_with_voice(r: Recipe, voices: list[str], work: Path, stage: str = "lang
     return Path("<the base with your voice>") if r.dry else Path(json.loads((work / "base-voice.json").read_text(encoding="utf-8"))["talker"])
 
 
+def rejection(tests: list[dict]) -> str:
+    """What the last test says when it rejects a file: which file lost what, what is left, and how to go on."""
+    v = verdicts()
+    has = lambda t, word: [x for x, a in t["languages"].items() if a["word"] == word]  # noqa: E731
+    who = lambda t: f"{t['file']}, {t['voice']}"  # noqa: E731
+    bad, good = ([t for t in tests if bool(has(t, v.VETO)) is x] for x in (True, False))
+    out = ["languages rejects " + "; ".join(f"{who(t)}: {', '.join(has(t, v.VETO))}" for t in bad)]
+    for t in good:
+        open_ = has(t, v.NOT_SHOWN)
+        out.append(f"Not rejected: {who(t)}. It passed in " + (f"{', '.join(has(t, v.PASS)) or 'no language'}, and this is not shown: {', '.join(open_)}" if open_ else "every language"))
+    for x in dict.fromkeys(x for t in bad for x in has(t, v.VETO)):
+        if use := [who(t) for t in tests if x in has(t, v.PASS)]:
+            out.append(f"For {x} use {' or '.join(use)}")
+    if fine := [x.capitalize() for x in ("mandarin", "cantonese") if all(x in has(t, v.PASS) for t in tests)]:
+        out.append(f"{' and '.join(fine)} {'is' if len(fine) == 1 else 'are'} not affected: every file passed")
+    return ". ".join(out) + ". What you can do now, and what our release did: docs/other-languages.md, \"If the run rejects a file at its end\""
+
+
 def stage_languages(r: Recipe, files: list[Path] | None = None, q8: Path | None = None) -> None:
     """Every language of every file: pass, veto or not shown. The records are written first; a veto then ends in an error."""
     s, work, v = r.cfg["languages"], r.work / "languages", verdicts()
@@ -1029,7 +1078,7 @@ def stage_languages(r: Recipe, files: list[Path] | None = None, q8: Path | None 
     if open_:
         print("NOT SHOWN, which is not a pass: " + "; ".join(open_))
     if bad:
-        raise SystemExit("languages rejects " + "; ".join(bad))
+        raise SystemExit(rejection(res["tests"]))
 
 
 # ---------------------------------------------------------------------------------------------------- 7e. lost endings
@@ -1360,22 +1409,21 @@ def record_of(r: Recipe, stage: str) -> dict:
     return json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
 
 
-_READ = {}                                          # a model is 4 GB: a file is read once in a run, and again when it has changed
-
-
 def model_id(d: Path) -> str | None:
     """One sha256 for a model's weights and its config.json, or None when it is not there. `bake` writes into the export, so the
     folder's name does not say which model is in it."""
-    out = []
-    for f in (Path(d) / "model.safetensors", Path(d) / "config.json"):
-        if not f.is_file():
-            return None
-        at = f.stat()
-        key = (str(f.resolve()), at.st_ino, at.st_size, at.st_mtime_ns)
-        if key not in _READ:
-            _READ[key] = sha256(f)
-        out.append(_READ[key])
-    return hashlib.sha256("".join(out).encode()).hexdigest()
+    out = [file_id(Path(d) / f) for f in ("model.safetensors", "config.json")]
+    return hashlib.sha256("".join(out).encode()).hexdigest() if all(out) else None
+
+
+def given_base(r: Recipe) -> str | None:
+    """Which file BASE_VOICE_GGUF names, or None when it is not set."""
+    if not r.paths.get("base_voice_gguf"):
+        return None
+    try:
+        return file_id(one_talker(r, r.path("base_voice_gguf")))
+    except SystemExit:
+        return "nothing that can be used"
 
 
 def made_of(r: Recipe, stage: str) -> dict | None:
@@ -1384,14 +1432,17 @@ def made_of(r: Recipe, stage: str) -> dict | None:
         return None
     if stage == "convert":
         of = record_of(r, "row-choose").get("model_sha256") if adds_row(r) else model_id(export_dir(r))
-        return {"from": str(finished_model(r)), "model": of}
+        return {"from": str(finished_model(r)), "model": of, **{k: r.cfg["convert"][k] for k in ("key", "quant")}, "q4_0": bool(r.cfg["convert"].get("q4_0"))}
     if stage not in ROW_STAGES or not adds_row(r):
         return None
     t = row_table(r)
     lines = {"lines": t["lines"], "data": r.cfg["data"]["zhhk"]}
     if stage == "row-lines":                        # the one stage that does not depend on the model
         return lines
-    out = {"model": model_id(export_dir(r)), "voice": t["voice"]}
+    out, start = {"model": model_id(export_dir(r)), "voice": t["voice"]}, record_of(r, "row-start")
+    if stage == "row-start":
+        return {**out, "BASE_VOICE_GGUF": given_base(r)}
+    out["base with your voice"] = start.get("files", {}).get(start.get("base_voice"))     # it reads the clips
     for s, more in (("row-clips", {**lines, "clips": t["clips"]}), ("row-train", {"train": t["train"], "plan": t["plan"]}), ("row-choose", {"choice": t["choice"]})):
         if ROW_STAGES.index(stage) >= ROW_STAGES.index(s):
             out |= more
@@ -1403,24 +1454,39 @@ def made_otherwise(r: Recipe, stage: str) -> list[str]:
     rec, want = record_of(r, stage), made_of(r, stage)
     if want is None:
         return []
-    if not isinstance(rec.get("made_of"), dict):    # a convert record from before the row existed has none, and has no row
-        return [] if stage == "convert" and not adds_row(r) else list(want)
-    return [k for k in want if rec["made_of"].get(k) != want[k]]
+    was = rec.get("made_of") or {}
+    if stage == "convert":                          # an earlier version wrote its settings beside `made_of`, or had no `made_of` and no row
+        if not was and not adds_row(r):
+            want = {k: want[k] for k in ("key", "quant", "q4_0")}
+        was = {**rec, **was}
+    return [k for k in want if was.get(k) != want[k]]
 
 
-def row_start_there(r: Recipe) -> bool:
-    """The two files of row-start, which may be deleted after the test."""
-    return row_file(r, "start").is_file() and Path(record_of(r, "row-start").get("base_voice") or "none").is_file()
+# Who still needs what a stage of the row made. When all of these are finished, its files may be gone.
+USED_BY = {"row-start": ("row-clips", "row-choose", "convert"), "row-lines": ("row-clips",), "row-clips": ("row-train", "row-choose"),
+           "row-train": ("row-choose",), "row-choose": ("convert",)}
+
+
+def there(r: Recipe, stage: str) -> bool:
+    """Are the files that a finished stage made still there, and still the same? Asked of the row's stages and of `convert`."""
+    if "candidates" in r.prof or stage not in (*USED_BY, "convert"):
+        return True
+    rec = record_of(r, stage)
+    files = rec.get("files", {})                    # an earlier version wrote none for the row's stages: they are made again if they are needed
+    if stage == "convert":
+        sums = rec.get("sha256", {})
+        files = {t["talker"]: sums.get(Path(t["talker"]).name) for t in made_files(r)}
+        files |= {str(gguf_dir(r) / n): h for n, h in sums.items() if n.startswith("qwen-tokenizer-")}
+    return bool(files) and all(h and file_id(f) == h for f, h in files.items())
 
 
 def done(r: Recipe, stage: str) -> bool:
-    """A stage is finished when its record exists, was written by this profile, and is of what the settings ask for now."""
+    """A stage is finished when its record was written by this profile and is of what the settings ask for now, and the files that it
+    made are there and the same, or nothing needs them any more."""
     rec = record_of(r, stage)
     if not rec or rec.get("profile") != r.profile or made_otherwise(r, stage):
         return False
-    if stage == "row-start" and adds_row(r) and not row_start_there(r):
-        return all(done(r, s) for s in (*ROW_STAGES[2:], "convert"))        # its files are needed only while one of these is still to run
-    return True
+    return there(r, stage) or stage in USED_BY and all(done(r, s) for s in USED_BY[stage])
 
 
 def stage_verify(r: Recipe) -> None:
@@ -1582,8 +1648,20 @@ def lacks(r: Recipe) -> tuple[list[str], list[str]]:
         if r.paths.get("voice_source"):
             need(("bake",), "voice_source", "a finished model whose voices are copied")
         elif gone := [v for v in r.cfg["bake"]["voices"] if v not in audio]:
-            files.append(f"the voice {' and '.join(gone)} ([bake].voices) comes from nowhere. For your own voice, name clips of it in [bake].voice_audio. To copy a "
+            files.append((f"the voice {gone[0]} ([bake].voices) comes" if len(gone) == 1 else f"the voices {' and '.join(gone)} ([bake].voices) come") + " from nowhere. For your own voice, name clips of it in [bake].voice_audio. To copy a "
                          "voice from a finished model, name that model in VOICE_SOURCE: it is copied over a voice of the same name that you trained")
+    if {"bake", "row-start", "convert"} & set(left) and "train-spk" not in left:
+        try:
+            need_export(r)
+        except SystemExit as e:
+            files.append(str(e))
+    if r.paths.get("base_voice_gguf") and not r.dry and {"row-start", "languages"} & set(left):
+        p, new_base = r.path("base_voice_gguf"), "row-start" in left
+        try:
+            one_talker(r, p.parent if new_base and p.is_file() else p)      # the clips' renderer takes the folder
+        except SystemExit as e:
+            (files if new_base else check).append(f"BASE_VOICE_GGUF (the untouched base with your voice) names no file that can be used. {e}. Leave it empty, and "
+                                                  "the run makes that file itself")
     if {"row-start", "row-choose", "convert"} & set(left) and not (gg := runtime(r))["usable"]:
         if not (gg["cli_present"] and gg["converter_present"]):
             files.append("the converter and renderer are not built: bash scripts/build_gguf_runtime.sh")
@@ -1602,8 +1680,6 @@ def lacks(r: Recipe) -> tuple[list[str], list[str]]:
                 files.append(f"the row's voice {t['voice']!r} ([language_row].voice, or [train].speaker_name) has to be in [bake].voices and in [eval].voices")
             if both := set(r.cfg["train"].get("languages", {}).get("names", {})) & set(t["plan"]["names"]):
                 files.append(f"[train.languages] trains {', '.join(sorted(both))} already, and [language_row] would add it a second time: set [language_row].add = false")
-            if r.paths.get("base_voice_gguf") and not r.dry:
-                one_talker(r, r.path("base_voice_gguf").parent if r.path("base_voice_gguf").is_file() else r.path("base_voice_gguf"))
         if "row-choose" in left and not new:
             for what, at, has in row_disk(r):
                 if (free := shutil.disk_usage(at).free / 1e9) < (want := t["min_free_gb"] - has):
@@ -1643,15 +1719,20 @@ def say_lacks(r: Recipe) -> list[str]:
 def changed_since(r: Recipe, stage: str) -> list[str]:
     """What this finished stage was made with and the present run is not: skipping it leaves that out."""
     rec, notes = json.loads((r.work / "records" / f"{stage}.json").read_text(encoding="utf-8")), []
-    own = stage in ROW_STAGES and adds_row(r)           # `done` has compared all that such a stage is made of
-    if not own and rec.get("config_sha256") not in (None, sha256(r.config_path)):
-        notes.append(f"{r.config_path.name} has changed since")
+    if made_of(r, stage) is None:                       # else `done` has compared all that the stage is made of
+        if "settings_sha256" in rec:
+            if rec["settings_sha256"] != settings_id(r):
+                notes.append(f"{r.config_path.name} has changed since")
+        elif rec.get("config_sha256") not in (None, sha256(r.config_path)):
+            notes.append(f"{r.config_path.name} has changed since" + ("" if "candidates" in r.prof else ", and an earlier version of the recipe did not write down "
+                         "where. If it is only under [language_row] or [convert], you have nothing to do"))
     if (was := rec.get("row_start_given")) is not None and was != r.paths.get("row_start", ""):
         notes.append(f"it started from {was or 'the v0.0.5 put together here'}, and [paths].row_start is now "
                      f"{r.paths.get('row_start') or 'empty'}")
     return notes
 
 
+OWN_FOLDER = "another `key` under [convert], or the new build overwrites this one's converted files"
 OTHER_CLIPS = "change seed_word under [language_row.clips], which makes other clips (about half an hour), or "
 WAYS_ON = {"row-clips": OTHER_CLIPS, "row-train": OTHER_CLIPS,
            "row-choose": "change seed_word under [language_row.choice], which has the steps read again from other starting numbers (about 12 minutes), or "}
@@ -1683,7 +1764,7 @@ def run_all(r: Recipe) -> None:
         if stage not in ALWAYS and not r.dry and done(r, stage):
             print(f"=== {stage}: finished already ({r.work / 'records' / (stage + '.json')}); skipped")
             for what in changed_since(r, stage):
-                print(f"  NOTE {what}. The stage was not made again: for the present settings, give a new RECIPE_WORK")
+                print(f"  NOTE {what}. The stage was not made again: for the present settings, give a new RECIPE_WORK{', and ' + OWN_FOLDER if 'candidates' not in r.prof else ''}")
             continue
         print(f"=== {stage}", flush=True)
         try:
@@ -1804,6 +1885,8 @@ def row_rec(r: Recipe, stage: str) -> dict:
     if other := made_otherwise(r, stage):
         raise SystemExit(f"{stage} was made for something else than what is there and what recipe.toml says now (different: {', '.join(other)}): {again}, and then "
                          "the stages after it")
+    if not there(r, stage):
+        raise SystemExit(f"the files of {stage} are gone, or are no longer the ones that it made: {again}")
     return json.loads(p.read_text(encoding="utf-8"))
 
 
@@ -1816,10 +1899,16 @@ def link_tokenizer(r: Recipe, out: Path) -> None:
         (out / "speech_tokenizer").symlink_to((r.path("base_model") / "speech_tokenizer").resolve(), target_is_directory=True)
 
 
+def hashes(r: Recipe, *files: Path) -> dict[str, str | None]:
+    """What a stage writes down of the files that it made: `there` compares them."""
+    return {} if r.dry else {str(f): file_id(f) for f in files}
+
+
 def own_row_start(r: Recipe) -> None:
     """The model that this run trained, and the untouched base with the same voice rows, both converted."""
     t, start = row_table(r), row_start(r)
     if not r.dry:
+        need_export(r)
         cfg = json.loads((start / "config.json").read_text(encoding="utf-8"))
         require_size(cfg, model_size(r), start)
         if t["voice"] not in (there := cfg["talker_config"].get("spk_id") or {}):
@@ -1827,11 +1916,12 @@ def own_row_start(r: Recipe) -> None:
         require_voices(r, start, cfg)                   # `convert` asks for it too, an hour later
         if both := set(cfg["talker_config"].get("codec_language_id") or {}) & set(t["plan"]["names"]):
             raise SystemExit(f"{start} has a language {' and '.join(sorted(both))} already: set [language_row].add = false")
+        row_file(r, "start").unlink(missing_ok=True)    # the converter keeps a file that it finds, damaged or not
     r.run("row-start", [r.py, SRC / "gguf_backend.py", "--convert", start, "--key", row_gguf(r, "start").name])
     voices = r.cfg["eval"]["voices"]
     base = base_with_voice(r, voices if t["voice"] in voices else [t["voice"]], r.work / "languages", "row-start")
     r.record("row-start", {"start": str(start), "voice": t["voice"], "base_voice": str(base), "made_of": None if r.dry else made_of(r, "row-start"),
-                           "start_sha256": None if r.dry else sha256(start / "model.safetensors")})
+                           "files": hashes(r, row_file(r, "start"), base), "start_sha256": None if r.dry else file_id(start / "model.safetensors")})
 
 
 def stage_row_start(r: Recipe) -> None:
@@ -1873,13 +1963,12 @@ def stage_row_lines(r: Recipe) -> None:
     r.run("row-lines", [r.py, SRC / "row_lines.py", "--archive", r.path("zhhk_mdc_archive"), "--data",
                         json.dumps(r.cfg["data"]["zhhk"]), "--lines", json.dumps(t["lines"]), "--expect-sha256",
                         "" if adds_row(r) else r.prof["pins"]["sentences_sha256"], "--out", out])
-    r.record("row-lines", {"sentences": str(out), "sha256": None if r.dry else sha256(out), "made_of": made_of(r, "row-lines")})
+    r.record("row-lines", {"sentences": str(out), "sha256": None if r.dry else sha256(out), "made_of": made_of(r, "row-lines"), "files": hashes(r, out)})
 
 
 def stage_row_clips(r: Recipe) -> None:
     t, out = row_table(r), r.work / "row" / "clips"
     start, _ = row_rec(r, "row-start"), row_rec(r, "row-lines")
-    need_row_start(r)
     base = row_gguf(r, "base-voice") if "candidates" in r.prof else "<the base with your voice>" if r.dry else Path(start["base_voice"]).parent
     free = {} if r.dry else card_memory().check_floor(t["min_free_mib"], "[language_row].min_free_mib", python=r.py)
     t0 = time.time()
@@ -1888,12 +1977,8 @@ def stage_row_clips(r: Recipe) -> None:
                         t["plan"]["train"][0], "--settings", json.dumps(t["clips"]), "--release",
                         json.dumps({} if adds_row(r) else r.prof["pins"]["clips"]), "--out", out])
     r.record("row-clips", {"card_free": free, "seconds": round(time.time() - t0), "made_of": None if r.dry else made_of(r, "row-clips"),
+                           "files": hashes(r, *(out / f"{p}.jsonl" for p in ("train", "dev"))),
                            "clips": None if r.dry else json.loads((out / "clips.json").read_text(encoding="utf-8"))})
-
-
-def need_row_start(r: Recipe) -> None:
-    if adds_row(r) and not r.dry and not row_start_there(r):
-        raise SystemExit("the files of row-start are gone: run `recipe.py row-start` first")
 
 
 def run_tag(r: Recipe) -> str:
@@ -1917,6 +2002,8 @@ def stage_row_train(r: Recipe) -> None:
         plan.write_text(json.dumps(t["plan"]) + "\n", encoding="utf-8")
     for n, seed in row_seeds(r).items():
         t0, out = time.time(), work / f"run-{n}{run_tag(r)}"
+        if not r.dry and record_of(r, "row-train").get("runs", {}).get(n, {}).get("run") == str(out) and not there(r, "row-train"):
+            shutil.rmtree(out, ignore_errors=True)      # the trainer keeps a finished run, damaged or not
         r.run("row-train", [r.py, TRAINER.parent / "train_language_rows.py", "train", "--start", row_start(r),
                             "--language_plan", plan, "--speaker", t["voice"], "--train_jsonl", work / "clips" / "train.jsonl",
                             "--dev_jsonl", work / "clips" / "dev.jsonl", "--out", out, "--seed", seed,
@@ -1924,7 +2011,8 @@ def stage_row_train(r: Recipe) -> None:
                                           "max_opening_loss") for x in (f"--{k}", s[k])]])
         runs[n] = {"run": str(out), "seed": seed, "seconds": round(time.time() - t0),
                    "done": None if r.dry else json.loads((out / "done.json").read_text(encoding="utf-8"))}
-    r.record("row-train", {"card_free": free, "runs": runs, "made_of": None if r.dry else made_of(r, "row-train")})
+    r.record("row-train", {"card_free": free, "runs": runs, "made_of": None if r.dry else made_of(r, "row-train"),
+                           "files": hashes(r, *(f for x in runs.values() for f in sorted(Path(x["run"]).rglob("*")) if f.is_file()))})
 
 
 NO_STEP = "NO STEP OF THE MANDARIN ROW MAY BE USED"
@@ -1937,7 +2025,6 @@ def stage_row_choose(r: Recipe) -> None:
         raise SystemExit("the profile names the step of each of its rows, so there is nothing to choose")
     trained, (seed,) = row_rec(r, "row-train"), row_seeds(r)
     base = row_rec(r, "row-start").get("base_voice", "<the base with your voice>")
-    need_row_start(r)
     run = work / f"run-{seed}{run_tag(r)}" if r.dry else Path(trained["runs"][seed]["run"])
     if not r.dry:                                       # the last choice counts until here: its model is made again
         (r.work / "records" / "row-choose.json").unlink(missing_ok=True)
@@ -1974,7 +2061,8 @@ def stage_row_choose(r: Recipe) -> None:
             shutil.rmtree(work / f"step-{step}", ignore_errors=True)
     choice = {"step": f"<the step in {out / 'choice.json'}>"} if r.dry else json.loads((out / "choice.json").read_text(encoding="utf-8"))
     export(choice["step"], work / "model")
-    r.record("row-choose", {"model": str(work / "model"), "made_of": None if r.dry else made_of(r, "row-choose"), "choice": choice, "model_sha256": None if r.dry else weights_sha256(work / "model")})
+    r.record("row-choose", {"model": str(work / "model"), "made_of": None if r.dry else made_of(r, "row-choose"), "choice": choice,
+                            "files": hashes(r, *(f for f in sorted((work / "model").glob("*")) if f.is_file())), "model_sha256": None if r.dry else weights_sha256(work / "model")})
 
 
 def stage_row_package(r: Recipe) -> None:
