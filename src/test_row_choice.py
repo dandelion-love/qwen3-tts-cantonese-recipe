@@ -69,7 +69,8 @@ class Rule(Case):
                 ("the most Mandarin", dict(s100=step(mandarin=0.975), s200=step(mandarin=1.0, qwen=0.03)), 200),
                 ("then the fewest errors", dict(s100=step(qwen=0.02), s200=step(qwen=0.01), s300=step(qwen=0.015)), 200),
                 ("then the earliest", dict(s300=step(), s200=step(), s100=step(qwen=0.02)), 200),
-                ("under 1 in 1,000 is no difference", dict(s100=step(qwen=0.0104), s200=step(qwen=0.01)), 100)):
+                ("rounded to 1 in 1,000, these are level", dict(s100=step(qwen=0.0104), s200=step(qwen=0.01)), 100),
+                ("and these are not", dict(s100=step(qwen=0.0111), s200=step(qwen=0.0109)), 200)):
             with self.subTest(what):
                 self.assertEqual(self.pick(**steps)[0], want)
         some = {**RULE, "openings_most": 1}         # with the shipped number a step with a missed opening is refused, not ranked
@@ -137,10 +138,13 @@ class Rule(Case):
 # ------------------------------------------------------------------------------------------------------------- the choice
 class Fake(ch.Machine):
     """The real parts with made-up models behind them. how: {model file name: {"drops": f(number of the sentence) -> the words
-    that it leaves out, "spoken": what it speaks for the name cmn, "other": one sample of its Cantonese is another one}}."""
+    that it leaves out, "spoken": what it speaks for the name cmn, "yue": f(number) -> spoken as Cantonese, "other": one sample of
+    its Cantonese is another one, or a list with the number of clips for which it is so}}. deaf: the recognisers that write the
+    whole text whatever they hear. mishears: {recogniser: f(number) -> it does not hear the first word}."""
     how: dict = {}
     texts: list = TEXTS
-    deaf = False
+    deaf: tuple = ()
+    mishears: dict = {}
     calls: list = []
     stop = None
 
@@ -165,9 +169,12 @@ class Fake(ch.Machine):
                     i, text = by[ll.sha(texts[0])[:12]]
                     name = start[start.index("-l") + 1]
                     yue = m.get("spoken") == "cantonese" if name == "cmn" else name == "chinese" and not m.get("base")
+                    yue = yue or m.get("yue", lambda i: False)(i)
                     y = speak(len(lt.units(text, "mandarin")), m.get("drops", lambda i: ())(i) if name == "cmn" or m.get("base") else (), yue, unit_s=WORD)
-                    if name == "chinese" and m.get("other"):
+                    if name == "chinese" and (left := m.get("other")) and (left is True or left[0] > 0):
                         y[-1] *= 0.5
+                        if left is not True:
+                            left[0] -= 1
                     return [np.concatenate([np.zeros(4800, np.float32), y, np.zeros(4800, np.float32)])], 24000
 
                 def close(self):
@@ -176,20 +183,21 @@ class Fake(ch.Machine):
                 return lc.part_render(job)
         with open(job["to"], "a", encoding="utf-8") as fh:
             for c in job["clips"]:
-                _, text = by[Path(c["path"]).stem]
+                n, text = by[Path(c["path"]).stem]
                 said, yue = listen(c["path"], WORD)
                 unit = lt.units(text, "mandarin")
-                words = "".join(unit) if self.deaf else "".join(unit[i] for i in said if i < len(unit))
+                said = [i for i in said if i] if self.mishears.get(part, lambda n: False)(n) else said
+                words = "".join(unit) if part in self.deaf else "".join(unit[i] for i in said if i < len(unit))
                 fh.write(json.dumps({"key": c["key"], "sound": ch.rc.sha_file(c["path"]), "heard": words, "cantonese": yue}, ensure_ascii=False) + "\n")
 
 
 class Whole(Case):
-    def choice(self, texts=TEXTS, deaf=False, out="out", build="", **how):
+    def choice(self, texts=TEXTS, deaf=(), mishears={}, out="out", build="", **how):  # noqa: B006
         files = {"base": self.dir / "base.gguf", "before": self.dir / "before.gguf", **{n: self.dir / f"s{n}.gguf" for n in (100, 200, 300)}}
         for w, f in files.items():
             f.write_text(f"{w}{build if w == 200 else ''}")
         self.machine = type("Mine", (Fake,), {"how": {"base.gguf": {"base": True, **how.pop("base", {})}, **{f"{k}.gguf": v for k, v in how.items()}},
-                                              "deaf": deaf, "calls": []})
+                                              "deaf": deaf, "mishears": mishears, "calls": []})
         return ch.Choice(self.dir / out, texts, files, "v", "cmn", RULE, CLIPS, machine=self.machine(self.dir / out))
 
     def go(self, *a, **k):
@@ -205,7 +213,7 @@ class Whole(Case):
         self.assertEqual([got["steps"][n]["openings"] for n in (100, 200, 300)], [8, 0, 0])
         self.assertIn("both recognisers missed the first character of 8 of 40", got["refused"][100][0])
         self.assertEqual((got["refused"][200], got["planted"]), ([], {"openings_cut_off": 16, "noticed": 16}))
-        self.assertEqual((got["sentences"], got["left_out"], got["cantonese"]), (40, 0, {"sentences": 6, "different": 0}))
+        self.assertEqual((got["sentences"], got["left_out"], got["cantonese"]), (40, 0, {"sentences": 6, "different": 0, "read_again": 0}))
 
     def test_none_may_be_used(self):
         lost = {"drops": lambda i: (0,) if i % 5 == 0 else ()}
@@ -214,15 +222,43 @@ class Whole(Case):
         self.assertIsNone(self.note()["step"])
 
     def test_the_known_answers_come_first(self):
-        self.refused("noticed 0 of 16 openings that were cut off", self.go, deaf=True, out="deaf")
-        self.assertFalse((self.dir / "deaf" / "choice.json").exists())
+        for one in ("qwen", "whisper"):                 # both have to notice, not one of them
+            self.refused("noticed 0 of 16 openings that were cut off", self.go, deaf=(one,), out="deaf")
+            self.assertFalse((self.dir / "deaf" / "choice.json").exists())
+            shutil.rmtree(self.dir / "deaf")
         self.refused("the untouched base itself read only 20 of 40 sentences right", self.go, base={"drops": lambda i: (0,) if i % 2 else ()}, out="half")
         got = self.go(base={"drops": lambda i: (0,) if i < 4 else ()}, s100={"drops": lambda i: (0,) if i < 4 else ()})
         self.assertEqual((got["sentences"], got["left_out"], got["step"]), (36, 4, 100))     # those four say nothing about the row
         self.refused("31 held-out sentences, and 32 are the least", self.choice, texts=TEXTS[:31])
 
+    def test_a_sentence_that_the_base_fails_at_is_left_out(self):
+        for what, how in (("the base speaks it as Cantonese", {"base": {"yue": lambda i: i < 4}}),
+                          ("one recogniser does not hear its first word", {"mishears": {"whisper": lambda i: i < 4}})):
+            with self.subTest(what):
+                got = self.go(out=what, **how)
+                self.assertEqual((got["sentences"], got["left_out"]), (36, 4))
+
     def test_cantonese_that_changed_stops_it(self):
-        self.refused("6 of 6 Cantonese sentences came out as other samples", self.go, s100={"other": True})
+        for _ in range(2):
+            self.refused("6 of 6 Cantonese sentences came out as other samples with the row than without it, twice", self.go, s100={"other": True})
+            self.assertEqual(self.note()["cantonese"], {"sentences": 6, "different": 6, "read_again": 6})
+
+    def test_a_cantonese_sentence_that_differs_once_is_read_again_by_both(self):
+        got = self.go(s100={"other": [1]})
+        self.assertEqual((got["step"], got["cantonese"]), (100, {"sentences": 6, "different": 0, "read_again": 1}))
+        self.assertEqual([n for part, n in self.machine.calls if part == "render"][-4:], [6, 6, 1, 1])
+        # Refused once, and then nothing is wrong with the renderer any more: the kept clips do not refuse the build for ever.
+        self.refused("twice", self.go, out="b", s100={"other": True})
+        self.assertEqual(self.go(out="b")["cantonese"], {"sentences": 6, "different": 0, "read_again": 6})
+
+    def test_a_reading_of_another_sound_does_not_count(self):
+        first = self.go()
+        for r in ("qwen", "whisper"):
+            f = self.dir / "out" / f"{r}.jsonl"
+            f.write_text("".join(json.dumps({**x, "sound": "0" * 64, "heard": "x"}) + "\n" for x in ch.rc.read_rows(f)), encoding="utf-8")
+        got = self.go()
+        self.assertEqual((got["base"], got["steps"]), (first["base"], first["steps"]))
+        self.assertNotIn("render", [part for part, _ in self.machine.calls])
 
     def test_a_stopped_run_goes_on_and_another_build_is_another_sound(self):
         c = self.choice()
@@ -247,12 +283,13 @@ class Asked(Case):
         for x in lt.LANGUAGES.values():
             (fleurs / "data" / x.fleurs).mkdir(parents=True)
             (fleurs / "data" / x.fleurs / "dev.tsv").write_text("")
-        for f in ("archive", "model", "sidon", "voice"):
+        for f in ("archive", "model", "sidon", "voice", "cv", "donor"):
             (self.dir / f).mkdir()
         self.paths = {"work": self.dir / "work", "store": self.dir / "work" / "store", "base_model": self.dir / "model", "sidon_models": self.dir / "sidon",
-                      "voice_source": self.dir / "voice", "zhhk_mdc_archive": self.dir / "archive", "fleurs": fleurs}
+                      "voice_source": self.dir / "voice", "zhhk_mdc_archive": self.dir / "archive", "fleurs": fleurs, "cv_root": self.dir / "cv", "donor_ids": self.dir / "donor"}
         self.usable, self.away, self.made = True, {}, []
-        for p in (mock.patch.object(gb, "availability", lambda: {"usable": self.usable}), mock.patch.object(ch, "not_downloaded", lambda: self.away),
+        self.availability = gb.availability
+        for p in (mock.patch.object(gb, "availability", lambda: {"usable": self.usable, "cli_present": self.usable, "converter_present": True}), mock.patch.object(ch, "not_downloaded", lambda: self.away),
                   mock.patch.object(shutil, "disk_usage", lambda p: SimpleNamespace(free=100e9)), mock.patch.object(recipe, "check_selection", lambda r: None),
                   mock.patch.dict(os.environ, {"QWEN_TTS_GGUF_CACHE": str(self.dir / "gguf")})):
             p.start()
@@ -274,7 +311,12 @@ class Asked(Case):
                 self.made.append(name)
                 if name == stop_at:
                     raise SystemExit("no")
-                rec = languages(r) if name == "languages" else {"model_sha256": {"m": f"{sorted(recipe.row_seeds(r))}"}} if name == "row-choose" else {}
+                rec = languages(r) if name == "languages" else {"model_sha256": {"m": json.dumps(recipe.made_of(r, name))}} if name == "row-choose" else {}
+                if name == "row-start":
+                    rec = {"base_voice": str(recipe.row_file(r, "base"))}
+                    for x in ("start", "base"):
+                        recipe.row_file(r, x).parent.mkdir(parents=True, exist_ok=True)
+                        recipe.row_file(r, x).write_text(x)
                 of = recipe.made_of(r, name)
                 r.record_quiet(name, {**rec, **({"made_of": of} if of is not None else {})})
                 if rec.get("vetoed"):
@@ -325,11 +367,87 @@ class Asked(Case):
         self.assertEqual(self.run_all(self.recipe()), ["check", *recipe.ROW_STAGES, "convert", "verify", "languages"])
         self.assertEqual(self.run_all(self.recipe(self.ALONE)), ["check", "convert", "verify", "languages"])
 
+    def test_a_training_with_other_languages_is_not_called_cantonese_alone(self):
+        def plan(cfg):
+            cfg["language_row"]["add"] = False
+            cfg["train"]["languages"] = {"names": {"cantonese": 2055, "cmn": 2087}}
+        said = recipe.without_row(self.recipe(plan))
+        self.assertIn("a plan for cantonese, cmn ([train.languages])", said)
+        self.assertNotIn("nothing but Cantonese", said)
+
     def test_another_seed_trains_chooses_and_converts_again(self):
         self.run_all(self.recipe())
         other = self.recipe(lambda cfg: cfg["language_row"]["train"].update(seed=2))
         self.assertEqual(self.run_all(other, stop_at="convert"), ["check", "row-train", "row-choose", "convert"])
         self.assertEqual(self.run_all(other), ["check", "convert", "verify", "languages"])
+
+    def model(self, what="a", config="{}"):
+        d = self.dir / "work" / "train" / "spk" / "final_merged"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "config.json").write_text(config)
+        (d / "model.safetensors").write_text(what)
+
+    def test_another_model_or_setting_makes_again_what_depends_on_it(self):
+        self.model()
+        self.run_all(self.recipe())
+        self.assertEqual(self.run_all(self.recipe()), ["check", "verify", "languages"])
+        own = ["row-start", "row-lines", "row-clips", "row-train", "row-choose"]
+        table = lambda name, **k: lambda cfg: (cfg["language_row"][name] if name else cfg["language_row"]).update(**k)  # noqa: E731
+        for what, change, made in (
+                ("the step's rule", table("choice", margin=0.04), own[4:]), ("the training", table("train", lr=0.001), own[3:]),
+                ("the clips", table("clips", seed_word="x"), own[2:]), ("the sentences", table("lines", order_word="x"), own[1:]),
+                ("the voice", lambda cfg: (table("", voice="hk_voice_777")(cfg), cfg["eval"].update(voices=["hk_voice_343", "hk_voice_777"])), [own[0], *own[2:]])):
+            with self.subTest(what):
+                self.assertEqual(self.run_all(self.recipe(change)), ["check", *made, "convert", "verify", "languages"])
+                self.assertNotRegex(self.said, r"=== row-\S+: finished already.*\n  NOTE")
+                self.run_all(self.recipe())
+                self.assertEqual(self.error, "")
+        for what, change in (("another bake", lambda: self.model("b")), ("other names in its config.json", lambda: self.model("b", "{ }"))):
+            with self.subTest(what):
+                change()
+                r = self.recipe()
+                self.refused("row-choose was made for something else than what is there and what recipe.toml says now (different: model)", recipe.stage_convert, r)
+                for s, needs in (("row-clips", "row-start"), ("row-train", "row-clips"), ("row-choose", "row-train")):
+                    self.refused(f"{needs} was made for something else", recipe.STAGES[s], r)
+                self.assertEqual(self.run_all(r), ["check", own[0], *own[2:], "convert", "verify", "languages"])
+        self.run_all(self.recipe(self.ALONE))
+        self.assertEqual(self.run_all(self.recipe(self.ALONE)), ["check", "verify", "languages"])
+        self.model("c")                                     # without the row, a second bake reaches the files too
+        self.assertEqual(self.run_all(self.recipe(self.ALONE)), ["check", "convert", "verify", "languages"])
+
+    def test_convert_by_hand_does_not_take_another_seed_s_row(self):
+        self.run_all(self.recipe())
+        self.refused("(different: train)", recipe.stage_convert, self.recipe(lambda cfg: cfg["language_row"]["train"].update(seed=2)))
+
+    def test_the_files_of_row_start_are_made_again_when_they_are_needed(self):
+        self.run_all(self.recipe())
+        both = [recipe.row_file(self.recipe(), x) for x in ("start", "base")]
+        seed = lambda n: lambda cfg: cfg["language_row"]["train"].update(seed=n)  # noqa: E731
+        for n, gone in enumerate((both, both[:1], both[1:]), 2):
+            for f in gone:
+                f.unlink()
+            r = self.recipe(seed(n - 1)) if n > 2 else self.recipe()
+            self.assertEqual(self.run_all(r), ["check", "verify", "languages"])             # nothing needs them
+            self.assertEqual(self.run_all(self.recipe(seed(n))), ["check", "row-start", "row-train", "row-choose", "convert", "verify", "languages"])
+        r = self.recipe(seed(4))
+        both[0].unlink()
+        self.refused("row-start` first", recipe.stage_convert, r)
+        for s in ("row-clips", "row-choose"):
+            self.refused("the files of row-start are gone", recipe.STAGES[s], r)
+
+    def test_a_stop_of_the_row_s_stages_names_the_ways_on(self):
+        mine = self.recipe()
+        for stage, word in (("row-start", ""), ("row-lines", ""), ("row-clips", "seed_word under [language_row.clips]"), ("row-train", "seed_word under [language_row.clips]"),
+                            ("row-choose", "seed_word under [language_row.choice]")):
+            self.run_all(self.recipe(), stop_at=stage)
+            for x in (f"run stopped at {stage}: no", "Your Cantonese model is as it was, in ", word, "set [language_row].add = false and finish without Mandarin"):
+                self.assertIn(x, self.error)
+            with mock.patch.dict(recipe.STAGES, {stage: lambda r: (_ for _ in ()).throw(SystemExit("no"))}), \
+                 mock.patch.object(sys, "argv", ["recipe.py", stage, "--profile", "1_7b"]), \
+                 mock.patch.object(recipe, "Recipe", lambda *a: mine):
+                self.refused("Your Cantonese model is as it was", recipe.main)              # and by hand
+        self.run_all(self.recipe(), stop_at="convert")
+        self.assertNotIn("Your Cantonese model", self.error)
 
     def test_a_build_from_before_the_row_gets_it(self):
         self.run_all(self.recipe(self.ALONE))
@@ -344,14 +462,35 @@ class Asked(Case):
         def voice(cfg):
             cfg["train"]["speaker_name"] = "me"
 
+        def not_judged(cfg):
+            cfg["train"]["speaker_name"] = "hk_voice_777"           # it is baked, and [eval].voices has 343 alone
+
+        def audio(*clips):
+            return lambda cfg: cfg["bake"].update(voice_audio={"hk_voice_343": list(clips)})
+        (self.dir / "a.flac").write_text("")
+        here = str(self.dir / "a.flac")
+
         def twice(cfg):
             cfg["train"]["languages"] = {"names": {"cmn": 2087}}
         for words, r, away in (
                 ("CV_ZHHK_MDC_ARCHIVE (the Common Voice zh-HK archive, which has the row's sentences) is not set", self.recipe(zhhk_mdc_archive=""), {}),
                 ("CV_ZHHK_MDC_ARCHIVE (the Common Voice zh-HK archive, which has the row's sentences) names", self.recipe(zhhk_mdc_archive=self.dir / "gone"), {}),
-                ("VOICE_SOURCE", self.recipe(voice_source=""), {}), ("SIDON_MODELS", self.recipe(sidon_models=""), {}), ("TTS_BASE_MODEL", self.recipe(base_model=""), {}),
+                ("the voice hk_voice_343 and hk_voice_777 ([bake].voices) comes from nowhere. For your own voice, name clips of it in [bake].voice_audio",
+                 self.recipe(voice_source=""), {}), ("VOICE_SOURCE (a finished model whose voices are copied) names", self.recipe(voice_source=self.dir / "gone"), {}),
+                ("the voice hk_voice_777 ([bake].voices) comes from nowhere", self.recipe(audio(here), voice_source=""), {}),
+                (f"[bake].voice_audio.hk_voice_343 names {here}.gone, which is not there", self.recipe(audio(here, f"{here}.gone")), {}),
+                ("[bake].voice_audio.hk_voice_343 names an unset variable", self.recipe(audio("${NOT_SET_ANYWHERE}/x.flac")), {}),
+                ("CV_ROOT or CV_MDC_ARCHIVE (Common Voice yue, for the language set) is not set", self.recipe(cv_root=""), {}),
+                ("CV_ROOT or CV_MDC_ARCHIVE (Common Voice yue, for the speaker set) is not set", self.recipe(cv_root="", lang_selected_dir=self.dir), {}),
+                ("CV_ROOT (Common Voice yue, for the language set) names", self.recipe(cv_root=self.dir / "gone"), {}),
+                ("SPEAKER_MDC_ARCHIVE (Common Voice yue, for the speaker set) names", self.recipe(cv_root="", mdc_archive=self.dir / "archive",
+                                                                                                  speaker_mdc_archive=self.dir / "gone"), {}),
+                ("LANG_SELECTED_DIR (the language set, already selected) names", self.recipe(lang_selected_dir=self.dir / "gone"), {}),
+                ("DONOR_IDS (the file that names the contributor whose voice is trained) is not set", self.recipe(donor_ids=""), {}),
+                ("RECIPE_WORK (the folder that everything is written to) is not set", self.recipe(work=""), {}), ("SIDON_MODELS", self.recipe(sidon_models=""), {}), ("TTS_BASE_MODEL", self.recipe(base_model=""), {}),
                 ("Qwen3-ASR (x) is not on this machine", self.recipe(), {"Qwen3-ASR": "x"}), ("SenseVoice (x) is not", self.recipe(), {"SenseVoice": "x"}),
                 ("Whisper (x) is not", self.recipe(), {"Whisper": "x"}), ("the row's voice 'me'", self.recipe(voice), {}),
+                ("the row's voice 'hk_voice_777'", self.recipe(not_judged), {}),
                 ("[train.languages] trains cmn already", self.recipe(twice), {})):
             with self.subTest(words):
                 self.away = away
@@ -361,13 +500,58 @@ class Asked(Case):
         self.away = {}
         with mock.patch.object(shutil, "disk_usage", lambda p: SimpleNamespace(free=19e9)):
             self.assertEqual(self.run_all(self.recipe()), [])
-            self.assertIn("19 GB are free under RECIPE_WORK, and the row needs 20", self.error)
+            self.assertIn("19 GB are free under RECIPE_WORK, and the row needs 20 (", self.error)
         self.usable = False
         self.assertEqual(self.run_all(self.recipe()), [])
         self.assertIn("bash scripts/build_gguf_runtime.sh", self.error)
         # Without the row, its own needs are not asked for.
-        self.usable = True
+        self.usable, self.away = True, {"Whisper": "x"}
+        self.assertEqual(recipe.lacks(self.recipe(self.ALONE))[0], [])
+        self.assertIn("CV_ZHHK_MDC_ARCHIVE (the Common Voice zh-HK archive) is not set", recipe.lacks(self.recipe(self.ALONE, zhhk_mdc_archive=""))[0])
+        self.away = {}
+        self.run_all(self.recipe(self.ALONE), stop_at="convert")
         self.assertIn("languages", self.run_all(self.recipe(self.ALONE, zhhk_mdc_archive="")))
+
+    def test_sets_that_are_there_already_need_no_selector_s_paths(self):
+        some = {"lang_selected_dir": self.dir / "cv", "speaker_selected_dir": self.dir / "cv", "cv_root": "", "donor_ids": ""}
+        self.assertEqual(recipe.lacks(self.recipe(**some)), ([], []))
+        self.assertEqual(recipe.lacks(self.recipe(cv_root="", mdc_archive=self.dir / "archive")), ([], []))
+        both = lambda cfg: cfg["bake"].update(voice_audio=dict.fromkeys(cfg["bake"]["voices"], str(self.dir / "c.json")))  # noqa: E731
+        self.assertEqual(recipe.lacks(self.recipe(both, voice_source="")), ([], []))
+
+    def test_a_stopped_run_asks_only_for_the_disk_that_is_still_to_be_used(self):
+        self.run_all(self.recipe(), stop_at="row-choose")
+        r = self.recipe()
+        with open(recipe.row_file(r, "start"), "r+b") as f:          # 4 GB that take no room
+            f.truncate(4 * 10**9)
+        (old := self.dir / "work" / "row" / "model").mkdir(parents=True)
+        with open(old / "model.safetensors", "wb") as f:            # it stays while the new one is made, so it is no help
+            f.truncate(4 * 10**9)
+        with mock.patch.object(shutil, "disk_usage", lambda p: SimpleNamespace(free=17e9)):
+            self.assertEqual(recipe.lacks(r), ([], []))
+        with mock.patch.object(shutil, "disk_usage", lambda p: SimpleNamespace(free=15e9)):
+            self.assertIn("15 GB are free under RECIPE_WORK, and the row needs 16 more (", recipe.lacks(r)[0][0])
+
+    def test_the_base_model_named_in_recipe_toml_is_enough(self):
+        """The stages get it from there, so the question before the first stage does too."""
+        cpp, tools = self.dir / "cpp", self.dir / "cpp" / "scripts"
+        tools.mkdir(parents=True)
+        for f in (cpp / "cli", tools / "convert_tts_to_gguf.py", tools / "convert_tokenizer_to_gguf.py"):
+            f.write_text("")
+        env = {k: v for k, v in os.environ.items() if k not in ("TTS_BASE_MODEL", "QWEN_TTS_CODEC", "QWEN_TTS_TOKENIZER")}
+        with mock.patch.object(gb, "availability", self.availability), mock.patch.object(gb, "CPP_ROOT", cpp), mock.patch.object(gb, "CLI_BIN", cpp / "cli"), \
+             mock.patch.object(gb, "GGUF_CACHE", self.dir / "empty"), mock.patch.dict(os.environ, env, clear=True):
+            said = recipe.lacks(self.recipe())[0]
+            self.assertEqual(len(said), 1)
+            self.assertIn(f"the sound codec is not converted yet. It is made from the folder speech_tokenizer of the base model, and TTS_BASE_MODEL ({self.dir / 'model'}) has none", said[0])
+            (self.dir / "model" / "speech_tokenizer").mkdir()
+            self.assertEqual(recipe.lacks(self.recipe()), ([], []))
+            self.assertNotIn("TTS_BASE_MODEL", os.environ)
+            for was in (None, ""):                          # what a stage gets
+                with mock.patch.dict(os.environ, {} if was is None else {"TTS_BASE_MODEL": was}):
+                    self.assertEqual(self.recipe().env()["TTS_BASE_MODEL"], str(self.dir / "model"))
+            (cpp / "cli").unlink()
+            self.assertEqual(recipe.lacks(self.recipe())[0], ["the converter and renderer are not built: bash scripts/build_gguf_runtime.sh"])
 
     def test_a_finished_stage_needs_nothing(self):
         self.run_all(self.recipe())
@@ -410,6 +594,26 @@ class Asked(Case):
             self.refused("needs --profile v0_0_6", recipe.STAGES[s], r)
         r = self.recipe(profile="v0_0_6")
         self.refused("nothing to choose", recipe.STAGES["row-choose"], r)
+
+    def test_the_choice_asks_for_free_card_memory(self):
+        r, said = self.recipe(), []
+        r.dry = True
+        with mock.patch.object(recipe.Recipe, "run", lambda self, stage, cmd, **k: said.append([str(x) for x in cmd])):
+            recipe.stage_row_choose(r)
+        cmd, = [x for x in said if x[1].endswith("row_choice.py")]
+        self.assertEqual(cmd[cmd.index("--min-free-mib") + 1], str(CONFIG["language_row"]["min_free_mib"]))
+        self.assertGreater(CONFIG["language_row"]["min_free_mib"], 7300)
+        with mock.patch.object(sys, "argv", ["x", *cmd[2:cmd.index("--out")], "--out", str(self.dir / "o")]), mock.patch.object(ch.rc, "read_rows", lambda p: []), \
+             mock.patch.object(ch, "Choice") as made:
+            ch.main()
+        self.assertEqual(made.call_args.args[7], CONFIG["language_row"]["min_free_mib"])
+
+    def test_bake_does_not_write_into_a_model_that_is_linked(self):
+        (at := self.dir / "work" / "train" / "spk").mkdir(parents=True)
+        (at / "final_merged").symlink_to(self.dir / "model", target_is_directory=True)
+        r = self.recipe()
+        with mock.patch.object(recipe.Recipe, "run", lambda *a, **k: self.fail("bake ran")):
+            self.refused("is a link to a model from somewhere else", recipe.stage_bake, r)
 
     def test_convert_alone_waits_for_the_row(self):
         self.refused("or set [language_row].add = false for Cantonese alone", recipe.stage_convert, self.recipe())

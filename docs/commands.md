@@ -36,7 +36,7 @@ python recipe.py row-lines                         # 5b
 python recipe.py row-clips                         # 5c  (GPU: rendering, Qwen3-ASR; SenseVoice on the processor)
 python recipe.py row-train                         # 5d  (GPU)
 python recipe.py row-choose                        # 5e  (GPU: rendering, Qwen3-ASR, Whisper; SenseVoice on the processor)
-python recipe.py convert                           # 6   the model with the row
+python recipe.py convert                           # 6   the model with the row; after another `bake`, the row- stages come first again
 python recipe.py render                            # 7a  (GPU)
 python recipe.py gate                              # 7b  (GPU: Qwen3-ASR, the aligner)
 python recipe.py card                              # 7c  (GPU: SenseVoice, ECAPA)
@@ -57,6 +57,8 @@ The stages that begin with `row-` add Mandarin. [What each of them does, how lon
 ### A Mandarin row for a model from somewhere else
 
 For a merged Qwen3-TTS model that you have already, in the voices that `[bake].voices` names. Its `chinese` has to be Cantonese, and it must not have a `cmn` yet. The model itself is only read.
+
+First make `recipe.toml` fit the model. If its voices or their rows are others than the two that we ship, change `voices` under `[bake]`, `speaker_name` under `[train]` and `voices` under `[eval]`. `row-start` refuses a model that does not have exactly the voices of `[bake]`. Do not run `bake`: it would write into your model, and it refuses a link. `python recipe.py check --profile 1_7b` also names what a training needs, such as `CV_ROOT`, `DONOR_IDS` and `SIDON_MODELS`. These stages do not need those.
 
 ```bash
 export RECIPE_WORK=~/recipe-row                                        # a new folder
@@ -105,13 +107,14 @@ and `published` tables.
   trainer or runtime that differs from its pin. The base model's revision is checked when `hf download --local-dir`
   recorded it. Each selection is checked right after `select`, unless its pin is `"record"`, which means this build
   establishes it.
-- **What is missing** is named before anything starts. If the files cannot be made without it (a path, a recogniser, the
-  runtime, disk space for the row), nothing is started. If only the test at the end needs it (`FLEURS_ROOT`), the files are made, and
+- **What is missing** is named before anything starts. If the files cannot be made without it (a path, a clip of your voice, a recogniser, the
+  runtime, disk space for the row), nothing is started. It looks whether a file or folder is there, not whether it is whole. If only the test at the end needs it (`FLEURS_ROOT`), the files are made, and
   then the run ends with an error that says nobody has checked their languages.
 - **Resume.** A stage is finished when `records/<stage>.json` exists and was written by the same profile. A rerun
-  skips finished stages, but never `check` and the last checks (`verify`, `row-verify`, `languages`). Another `seed` under
-  `[language_row.train]` makes `row-train`, `row-choose` and `convert` again, and `add` makes `convert` again. It prints a note for a skipped
-  stage that ran with another `recipe.toml`. The first stage that fails stops the run, which prints that stage's log.
+  skips finished stages, but never `check` and the last checks (`verify`, `row-verify`, `languages`). The `row-` stages and `convert`
+  also count as finished only for the model and the settings that they were made with. So another `seed` under
+  `[language_row.train]` makes `row-train`, `row-choose` and `convert` again, `add` makes `convert` again, and a second `bake` makes
+  all of them again but `row-lines`. For any other skipped stage it prints a note when `recipe.toml` has changed since. The first stage that fails stops the run, which prints that stage's log.
 - **Convert.** It writes the q8_0 talker. With `[convert].q4_0 = true` it also writes a Q4_0 talker from the q8_0
   file, using the vendored `scripts/cp_requant.py`. Only the transformer blocks' linear weights become Q4_0; heads,
   embeddings and norms stay q8_0. It then writes `SHA256SUMS`. The 4-bit file

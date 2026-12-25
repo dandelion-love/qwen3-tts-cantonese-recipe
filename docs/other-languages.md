@@ -25,10 +25,11 @@ v0.0.5 was trained on Cantonese alone and lost the base's Mandarin, most likely 
 **That adds about an hour and a half** to the 8 hours or more of the rest. It is an estimate: the times of `row-clips` and `row-train` were measured when v0.0.6 was built, and the others are put together from measured parts.
 
 - **What you ask for.** `chinese` is Cantonese, as in our releases. `cmn` and `mandarin` are Mandarin. The base's nine other languages keep their names.
-- **Whose voice.** Yours: `speaker_name` under `[train]`. No clip, hash or list of ours is used.
+- **Whose voice.** The one that `speaker_name` under `[train]` names. **With nothing changed and `VOICE_SOURCE` set, that is our `hk_voice_343`**, copied from the model that you name there. For your own, [build your own voice](../README.md#three-ways-in). The row's stages use no clip, hash or list of ours.
 - **What the row learns from.** The untouched base still speaks Mandarin, so it is the teacher. The sentences are Common Voice zh-HK transcripts (CC-0) that read as plain written Chinese, by the rule in `src/row_lines.py`. `src/row_clips.py` keeps a clip only if both Qwen3-ASR and SenseVoice read it back right, SenseVoice hears Mandarin, and its speed and length are usual. Before that it has to catch clips that were spoiled on purpose.
-- **Your Cantonese stays as it was.** The row is the only thing that changes. The export is compared with your model byte for byte, and so is each converted file, before the quantising to 4 bits. `row-choose` also reads six sentences in Cantonese with the row and without it, and stops if one sample differs.
-- **Disk.** 20 GB have to be free when it starts. The most in use at one time is about 15 GB, and about 11 GB stay: your model with the row, its converted files, and the two that `row-start` made. You can delete the last two after the test. Another test makes the base's again.
+- **Your Cantonese stays as it was.** The row is the only thing that changes. The export is compared with your model byte for byte, and so is each converted file, before the quantising to 4 bits. `row-choose` also reads six sentences in Cantonese with the row and without it, and stops if one sample differs. A sentence that differs is read once more by both before that.
+- **Disk.** 20 GB have to be free when it starts. A stopped run needs less by what the row has written already. The most in use at one time is about 15 GB, and about 11 GB stay: your model with the row, its converted files, and the two that `row-start` made. You can delete the last two after the test. What needs them later makes them again: `run` does it by itself, and a stage that you start by hand says to run `row-start` first.
+- **Another bake.** After a second `bake`, give the `run` command again. It sees that the model has changed, and makes the clips, the row and the converted files again: about an hour, by the estimates above. `convert` by itself refuses, because the row belongs to the model from before. A changed setting in the `[language_row]` tables is seen in the same way, and the stages that depend on it run again.
 
 ### What you have to download for it
 
@@ -57,12 +58,19 @@ The training saves the row at steps 100, 200 and 300. Each one reads 40 sentence
 - for one recogniser, it misread over 5 characters in 100 more than the base;
 - more than one clip ran on without an end, or was far too slow or too fast.
 
-**Of the steps that are left**, the one with the fewest missed first characters is used, then the most clips heard as Mandarin, then the fewest misread characters, then the earliest step.
+**Of the steps that are left**, the one with the fewest missed first characters is used, then the most clips heard as Mandarin, then the fewest misread characters, then the earliest step. Do not read much into that order: one misread character in one clip can move the choice to another step. Every step that is left has passed all the checks.
 
 **If no step is left, the run stops**, says what each step failed at, and leaves your Cantonese model as it was. Then you can:
 
 - change `seed` under `[language_row.train]` and give the same command again. Only the row is trained and chosen again;
 - set `add = false` under `[language_row]` and finish without Mandarin.
+
+**If a check stops the run before that** (too few clips pass, too few cut clips are noticed, or the base reads too few sentences right), the same command stops at the same place again, because the clips start from fixed numbers. This can happen to a good model by chance: in our trial 14 of 16 cut clips were noticed, and 12 are needed. If the true share is 14 in 16, that check stops about 4 good runs in 100. The run names the ways on:
+
+- change `seed_word` to any other word, under `[language_row.clips]` when `row-clips` or `row-train` stopped, and under `[language_row.choice]` when `row-choose` stopped. Other clips are then made;
+- or set `add = false`, and finish without Mandarin.
+
+Your Cantonese model stays as it was in every case.
 
 A score can refuse a step here. It never says that a voice sounds good.
 
@@ -83,7 +91,7 @@ Those numbers were counted again from saved readings. They also helped us to wri
 add = false
 ```
 
-`run` then leaves out the `row-` stages, and says at its start and at its end that Mandarin is most likely lost. It still ends with the test of every language. If Mandarin is lost, that test rejects the files, so the run ends with an error. The files are finished all the same. To publish them as they are, [write down that you do](release-gate.md#is-it-ready).
+`run` then leaves out the `row-` stages, and says at its start and at its end that Mandarin is most likely lost. (With [a plan for other languages](#training-other-languages-beside-the-cantonese) it says instead that nobody knows which ones are kept.) It still ends with the test of every language. If Mandarin is lost, that test rejects the files, so the run ends with an error. The files are finished all the same. To publish them as they are, [write down that you do](release-gate.md#is-it-ready).
 
 If you turn the setting on later, the same command adds the row to the finished model without training it again.
 

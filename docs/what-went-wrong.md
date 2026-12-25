@@ -75,7 +75,7 @@ The most costly mistake comes first. "The base" is Qwen's public model, before o
 - **How we found out.** We swapped only the stored voice between two models, and the change went with it. The average alone made v0.0.1's own range 2.6 dB smaller.
 - **Why we missed it.** We had no gate yet. Its test A7 now measures this.
 - **What fixed it.** Storing the voice from one clip again brought the whole range back in the two builds where we tried it, and the released voice uses that clip. But v0.0.5 was trained later, and it and v0.0.6 still have a range 1.4 dB narrower than v0.0.1's. Test A7 refuses that, and we [set the test aside](release-gate.md) for the release. We do not know the cause. Our GGUF page for v0.0.5 gave the 1.4 dB and still said that it passed every release test, and that was wrong. One clip is no rule either: for our second voice, three single clips did no better than the average.
-- **In your build:** give each voice one clip in `[bake].voice_audio`, then try a list, and compare by ear. On the 1.7B base, also leave `VOICE_SOURCE` unset, or the recipe copies our voice over yours.
+- **In your build:** give each voice one clip in `[bake].voice_audio`, then try a list, and compare by ear. After each `bake`, give the `run` command again: the Mandarin row is made again for the new voice, and only then is the model converted. On the 1.7B base, also leave `VOICE_SOURCE` unset, or the recipe copies our voice over yours.
 
 ## What we tried that did not work
 

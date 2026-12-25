@@ -15,15 +15,17 @@ A STEP IS REFUSED when one of these is so:
   4. for either recogniser, the share of misread characters is over the untouched base's by more than `margin`
 
 THE STEP THAT IS USED is the one of the others with the fewest first characters missed, then with the most clips heard as
-Mandarin, then with the fewest misread characters (differences under 1 in 1,000 count as none), then the earliest. If all of
-them are refused, nothing is chosen, and the stage stops with the reasons for each step.
+Mandarin, then with the fewest misread characters (the share is rounded to 1 in 1,000), then the earliest. If all of them are
+refused, nothing is chosen, and the stage stops with the reasons for each step. One character more or less in one clip can move
+the choice between steps that all passed, so the order says little about which of them is better.
 
 KNOWN ANSWERS, before any step is judged. The untouched base reads the same sentences in the same voice. A sentence that the base
 itself fails at says nothing about the row, so it is left out, and with fewer than `lines_least` left there is no answer. Some of
 the base's clips lose their first `cut_characters` characters' worth of sound, and both recognisers have to notice.
 
 CANTONESE. The model without the row and the model with the chosen row read a few sentences in Cantonese, from the same starting
-numbers. The samples have to be the same ones.
+numbers. The samples have to be the same ones. A sentence that differs is read once more by both, in the same call, because clips
+from before a stop may come from another card or driver. If it differs again, the stage stops.
 
 WHAT THIS DOES NOT SAY. These are counts. A step that passes can still have an accent or a wrong tone. Nobody has listened.
 A stopped run goes on where it was. Everything is written under --out, outside this repository.
@@ -188,6 +190,10 @@ class Choice:
                              "nothing can be said about the row, and no step was chosen")
         return {"openings_cut_off": len(keys), "noticed": named}
 
+    def differ(self, step: int, lines: list[str]) -> list[str]:
+        """The sentences whose Cantonese is not the same samples with the row as without it."""
+        return [i for i in lines if self.clip("before", i, "cantonese")["sound"] != self.clip(step, i, "cantonese")["sound"]]
+
     def go(self) -> dict:
         s, note = self.rule, self.out / "choice.json"
         note.unlink(missing_ok=True)
@@ -208,13 +214,20 @@ class Choice:
             some = use[:s["cantonese_lines"]]
             for who in ("before", step):
                 self.render(who, some, "cantonese")
-            other = [i for i in some if self.clip("before", i, "cantonese")["sound"] != self.clip(step, i, "cantonese")["sound"]]
-            out["cantonese"] = {"sentences": len(some), "different": len(other)}
+            other = again = self.differ(step, some)
+            if again:
+                print(f"{len(again)} of {len(some)} Cantonese sentences differ, so both models read them once more", flush=True)
+                for who in ("before", step):
+                    for i in again:
+                        self.path(self.key(who, i, "cantonese")).with_suffix(".json").unlink()
+                    self.render(who, again, "cantonese")
+                other = self.differ(step, some)
+            out["cantonese"] = {"sentences": len(some), "different": len(other), "read_again": len(again)}
         rc.write_whole(note, json.dumps(out, indent=1) + "\n")
         if step is None:
             raise SystemExit("no step of the row may be used. " + ". ".join(f"Step {n}: {'; '.join(x)}" for n, x in why.items()))
         if other:
-            raise SystemExit(f"{len(other)} of {len(some)} Cantonese sentences came out as other samples with the row than without it")
+            raise SystemExit(f"{len(other)} of {len(some)} Cantonese sentences came out as other samples with the row than without it, twice")
         return out
 
 

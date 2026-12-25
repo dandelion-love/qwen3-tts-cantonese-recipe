@@ -17,18 +17,19 @@ Set the paths ([docs/commands.md](docs/commands.md) lists them and the models to
 pip install -r requirements.txt
 bash scripts/build_gguf_runtime.sh                 # the pinned GGUF runtime
 python recipe.py run --profile 1_7b --dry-run      # every stage's command, and the pins checked; runs nothing
-python recipe.py check --profile 1_7b              # names every path, model and download that is still missing
+python recipe.py check --profile 1_7b              # names the paths, clips, models and downloads that are missing
 python recipe.py run --profile 1_7b                # select > cleanup > sets > train > bake > add Mandarin > convert > verify > test every language
 ```
 
-**What a fresh run gives.** A model in your voice that speaks Cantonese when you ask for `chinese`, and Mandarin when you ask for `cmn` or `mandarin`. The base's
-other nine languages are left as the training left them. At its end the run tests every language of every file it made against the untouched base, and a
+**What a fresh run gives.** A model that speaks Cantonese when you ask for `chinese`, and Mandarin when you ask for `cmn` or `mandarin`, in the voice that you train. The base's
+other nine languages are left as the training left them. With nothing changed and `VOICE_SOURCE` set, the voice is our `hk_voice_343`. For yours, see
+"Build your own voice" [below](#three-ways-in). At its end the run tests every language of every file it made against the untouched base, and a
 lost one ends it with an error. No person has judged the Mandarin of a new build, and this whole way has not yet been run on a graphics card:
 [what is not proven](docs/other-languages.md#what-is-not-proven).
 
 `run` checks the profile's pinned inputs first (base model revision, trainer, runtime, seed, and each set's selection
-once selected), and refuses an unpinned one by name. It also names every download and path that a later stage needs, and starts nothing
-while the files cannot be made without it. It writes `qwen-talker-<key>-q8_0.gguf`, the Q4_0 talker made
+once selected), and refuses an unpinned one by name. It also looks for the downloads and paths that the later stages need, names those that are not there, and starts nothing
+while the files cannot be made without them. It writes `qwen-talker-<key>-q8_0.gguf`, the Q4_0 talker made
 from it, and a `SHA256SUMS`. Then `verify` compares them with the profile's recorded release hashes. Rerun it to resume
 after the last finished stage; a failing stage stops the run and names its log. The stages one by one, with their
 times, are in [docs/commands.md](docs/commands.md).

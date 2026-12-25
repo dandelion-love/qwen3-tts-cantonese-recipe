@@ -56,6 +56,16 @@ def sha_file(p: Path) -> str:
     return hashlib.sha256(Path(p).read_bytes()).hexdigest()
 
 
+def sha_talker(folder: Path) -> str:
+    """The hash of the one model file in a folder, 2 GB, without holding it in memory."""
+    talker, = Path(folder).glob("qwen-talker-*.gguf")
+    h = hashlib.sha256()
+    with open(talker, "rb") as f:
+        for b in iter(lambda: f.read(1 << 22), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
 def write_whole(p: Path, text: str) -> None:
     """The file appears only when all of it is there."""
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -252,18 +262,26 @@ def part_sensevoice(job: dict) -> None:
 class Clips:
     def __init__(self, out: Path, lines: list[dict], s: dict, machine, name: str = "cmn"):
         self.out, self.lines, self.s, self.machine, self.name = Path(out), lines, s, machine, name
+        self._made_by = {}
+
+    def made_by(self, group: str) -> str:
+        """The hash of the model file that makes this group's clips."""
+        if (folder := self.machine.models[group]) not in self._made_by:
+            self._made_by[folder] = sha_talker(folder)
+        return self._made_by[folder]
 
     def flac(self, key: str) -> Path:
         """`made/ID`, `cut/ID` and `cantonese/ID`."""
         return self.out / f"{key}.flac"
 
     def record(self, key: str) -> dict | None:
-        """What is written of a clip, or None when the clip is not whole, was asked for otherwise, or is another sound."""
-        f = self.flac(key)
+        """What is written of a clip, or None when the clip is not whole, was asked for otherwise, is another sound, or is of
+        another model or voice."""
+        f, by = self.flac(key), (self.made_by(key.split("/")[0]), self.machine.voice)
         try:
             r = json.loads(f.with_suffix(".json").read_text(encoding="utf-8"))
             asked = (seed_of(f.stem, self.s), limit_frames(self.s))
-            return r if (r["seed"], r["limit"]) == asked and r["sound_sha256"] == sha_file(f) else None
+            return r if (r["seed"], r["limit"]) == asked and (r["made_by"], r["voice"]) == by and r["sound_sha256"] == sha_file(f) else None
         except (OSError, ValueError, KeyError):
             return None
 
