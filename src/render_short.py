@@ -40,7 +40,14 @@ def seed_for(digest: str, draw: int) -> int:
 
 
 def md5(p: Path) -> str:
-    h = hashlib.md5()
+    return digest_of(p, hashlib.md5())
+
+
+def sha256(p: Path) -> str:
+    return digest_of(p, hashlib.sha256())
+
+
+def digest_of(p: Path, h) -> str:
     with open(p, "rb") as f:
         for b in iter(lambda: f.read(1 << 22), b""):
             h.update(b)
@@ -76,7 +83,7 @@ def render(arm: str, gguf_dir: Path, lines: Path, out: Path, draws: int, speaker
     done = {json.loads(l)["clip_id"] for l in man.read_text(encoding="utf-8").splitlines() if l.strip()} if man.exists() else set()
     todo = plan(rows, draws, done)
     tg = talker(gguf_dir)
-    ident = {"arm": arm, "gguf_dir": str(gguf_dir), "talker": tg.name, "talker_md5": md5(tg), "speaker": speaker,
+    ident = {"arm": arm, "gguf_dir": str(gguf_dir), "talker": tg.name, "talker_md5": md5(tg), "talker_sha256": sha256(tg), "speaker": speaker,
              "seed_rule": SEED_RULE, "max_edge_s": None, "lines": str(lines),
              "lines_sha256": hashlib.sha256(lines.read_bytes()).hexdigest(),
              "script_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest()}

@@ -12,6 +12,8 @@
     python recipe.py render                      7a. first draws: held-out short lines and long prose, candidate and v0.0.1
     python recipe.py gate                        7b. the release gate's Part A, per voice
     python recipe.py card                        7c. the checkpoint card, per voice
+    python recipe.py languages                   7d. every language that a model file lists, against the untouched base; each
+                                                 gets pass, veto or not shown ([languages]). --files: these model files
     python recipe.py pages                       8. the listening page (skips redrawn, by paragraph, blind, rated)
     python recipe.py score                       after 4a/4b: every saved step-<N> of a phase scored from disk ([score])
     python recipe.py status                      the store's layers
@@ -42,7 +44,8 @@ WHAT THE STAGES NEED. select: CV_ROOT or an MDC archive, and DONOR_IDS. cleanup:
 base model and a GPU with [train].min_free_mib free (refused only on a MEASURED value below it: nvidia-smi, retried,
 then torch; if nothing can measure, a WARNING and the stage proceeds, recorded as card_free). bake: VOICE_SOURCE. convert: the GGUF runtime
 (scripts/build_gguf_runtime.sh). row-start: V005_ADAPTER, the base model and the runtime. row-lines: the zh-HK archive.
-row-clips: a GPU, the runtime, Qwen3-ASR and SenseVoice. row-train: a GPU. render/gate/card/pages: BASELINE_GGUF, EVAL_LINES, EVAL_PROSE and the evaluation
+row-clips: a GPU, the runtime, Qwen3-ASR and SenseVoice. row-train: a GPU. languages: a GPU, the runtime, Qwen3-ASR, Whisper and
+SenseVoice, FLEURS_ROOT or LANGUAGE_LINES, and for Cantonese BASELINE_GGUF. render/gate/card/pages: BASELINE_GGUF, EVAL_LINES, EVAL_PROSE and the evaluation
 models (README). Stages are not chained: run them in order, read each one's record, then the next.
 """
 from __future__ import annotations
@@ -651,7 +654,65 @@ def ingest_short(r: Recipe) -> dict:
     return names
 
 
+def verdicts():
+    """src/verdicts.py: the one form of every test's record."""
+    sys.path.insert(0, str(SRC))
+    import verdicts as v
+    return v
+
+
+def rule_of(r: Recipe, test: str) -> dict:
+    """The rule that a test follows now: its numbers, and a hash over them and the code that applies them. A record made with
+    another hash is stale."""
+    if test == "languages":
+        settings = {k: v for k, v in r.cfg["languages"].items() if k != "min_free_mib"}
+        code = ("language_rule.py", "language_text.py", "language_check.py")
+    elif test == "gate":
+        settings, code = dict(r.cfg["gate"]), ("release_gate.py", "skipped_text.py")
+    else:
+        raise SystemExit(f"no rule is known for a test named {test!r}")
+    return {"settings": settings, "sha256": verdicts().rule_sha(settings, *(SRC / f for f in code))}
+
+
+def material_of(r: Recipe, test: str) -> dict | None:
+    """What a test reads now, as a hash, or None while it is not there."""
+    if test == "languages":
+        about = r.work / "languages" / "lines.json"
+        if not about.is_file():
+            return None
+        a = json.loads(about.read_text(encoding="utf-8"))
+        return {"what": f"{a['lines']} sentences, {a['source']['what']}", "sha256": a["sha256"]}
+    p = r.paths.get("eval_lines")
+    return {"what": "the held-out short lines", "sha256": sha256(Path(p))} if p and Path(p).is_file() else None
+
+
+def short_run(r: Recipe, arm: str) -> dict:
+    """Which model file made an arm's short clips."""
+    p = r.work / "eval" / "short" / arm / "run.json"
+    run = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
+    if not run.get("talker_sha256"):
+        raise SystemExit(f"{p} does not say which model file made the clips: run `recipe.py render` again (finished clips are kept)")
+    return run
+
+
+def record_gate(r: Recipe, voice: str, dest: Path) -> None:
+    """The gate's answer in the form of every test. A1 cannot veto, so it is only in the report."""
+    e, res = r.cfg["eval"], json.loads(dest.read_text(encoding="utf-8"))
+    mine, first = short_run(r, voice), short_run(r, e["baseline_name"])
+    v = verdicts()
+    parts = {k: {"word": v.VETO if t["vetoed"] else v.PASS, "why": "worse than v0.0.1 by the test's rule" if t["vetoed"] else "it did not veto",
+                 "numbers": t} for k, t in res["tests"].items() if "vetoed" in t}
+    v.write(r.work / "records", test="gate", file={"name": mine["talker"], "sha256": mine["talker_sha256"]}, voice=voice, parts=parts,
+            set_aside={k: None for k in r.cfg["gate"].get("waived", []) if k in parts}, languages=["cantonese"],
+            not_tested=["A2, the length bars", "Part B, long prose", "any language but Cantonese"],
+            against=[{"what": "v0.0.1", "name": first["talker"], "sha256": first["talker_sha256"], "voice": e["baseline_speaker"]}],
+            material={"what": "the held-out short lines", "sha256": mine["lines_sha256"]}, rule=rule_of(r, "gate"), report=str(dest),
+            recipe_commit=code_commit())
+
+
 def stage_gate(r: Recipe) -> None:
+    if not r.dry:                       # before anything is measured
+        [short_run(r, arm) for arm, _, _ in arms(r)]
     names = ingest_short(r)
     rules = {k: v for k, v in r.cfg["gate"].items()}
     base = r.cfg["eval"]["baseline_name"]
@@ -664,6 +725,7 @@ def stage_gate(r: Recipe) -> None:
                        "--templates", r.cfg["eval"]["templates"], "--measure", "--rules", json.dumps(rules), "--out", dest])
         if not r.dry:
             out[v] = json.loads(dest.read_text(encoding="utf-8"))["verdict"]
+            record_gate(r, v, dest)
     r.record("gate", {"verdicts": out, "waived_by_owner": r.cfg["gate"].get("waived", []), "part_a_complete": False,
                       "missing": "A2 length bars; Part B (long prose)"})
 
@@ -682,6 +744,99 @@ def stage_card(r: Recipe) -> None:
             cmd += ["--gate", gate]
         r.run("card", cmd)
     r.record("card", {"cards": str(r.work / "cards")})
+
+
+# ---------------------------------------------------------------------------------------------------- 7d. every language
+def made_files(r: Recipe) -> list[dict]:
+    """The model files that this build would publish, each 8-bit one before the 4-bit one that was made from it."""
+    if "candidates" in r.prof:
+        t = r.cfg["language_row"]
+        some = {n: {"q8_0": row_gguf(r, n) / f"qwen-talker-{row_gguf(r, n).name}-q8_0.gguf",
+                    "q4_0": row_gguf(r, f"{n}-q4_0") / f"qwen-talker-{row_gguf(r, f'{n}-q4_0').name}.gguf"} for n in row_candidates(r)}
+        some, voices = row_rec(r, "row-convert").get("talkers") or some, [t["voice"]]
+    else:
+        c, voices = r.cfg["convert"], r.cfg["eval"]["voices"]
+        some = {"": {q: gguf_dir(r) / f"qwen-talker-{c['key']}-{q}.gguf" for q in [c["quant"]] + ["q4_0"] * bool(c.get("q4_0"))}}
+    out = []
+    for n, files in some.items():
+        what = f"candidate {n}, " if len(some) > 1 else ""
+        first, *small = files.items()
+        out.append({"file": f"{what}the {'8-bit' if first[0] == 'q8_0' else first[0]} file", "talker": str(first[1]), "made_from": None, "voices": voices})
+        out += [{"file": f"{what}the 4-bit file", "talker": str(f), "made_from": str(first[1]), "voices": voices} for _, f in small]
+    return out
+
+
+def one_talker(r: Recipe, p: Path) -> Path:
+    """A model file, given as itself or as the folder that holds it and no other."""
+    if r.dry or p.is_file():
+        return p
+    hits = sorted(p.glob("qwen-talker-*.gguf"))
+    if len(hits) != 1:
+        raise SystemExit(f"{p}: {len(hits)} model files (qwen-talker-*.gguf), exactly one expected")
+    return hits[0]
+
+
+def base_with_voice(r: Recipe, voices: list[str], work: Path) -> Path:
+    """The untouched base with the build's voices: the file you name, the one that row-start made, or a new one."""
+    if r.paths.get("base_voice_gguf"):
+        return one_talker(r, r.path("base_voice_gguf"))
+    if "candidates" in r.prof:
+        return one_talker(r, row_gguf(r, "base-voice"))
+    rows = r.cfg["bake"]["voices"]
+    if gone := [v for v in voices if v not in rows]:
+        raise SystemExit(f"[bake].voices has no row for {', '.join(gone)}: name a base that has the voice in BASE_VOICE_GGUF")
+    r.run("languages", [r.py, SRC / "base_voice.py", "--base", r.path("base_model"), "--source", export_dir(r), "--model-size", model_size(r),
+                        "--key", f"{r.cfg['convert']['key']}-base-voice", "--work", work, *[f"--voice={v}={rows[v]}" for v in voices]])
+    return Path("<the base with your voice>") if r.dry else Path(json.loads((work / "base-voice.json").read_text(encoding="utf-8"))["talker"])
+
+
+def stage_languages(r: Recipe, files: list[Path] | None = None, q8: Path | None = None) -> None:
+    """Every language of every file: pass, veto or not shown. The records are written first; a veto then ends in an error."""
+    s, work, v = r.cfg["languages"], r.work / "languages", verdicts()
+    import language_rule
+    language_rule.check_rule(s["rule"])                 # numbers that let a planted loss through are refused before the card is used
+    tests = made_files(r)
+    if files:                                           # the files you name; --q8 is the 8-bit file that the others were made from
+        voices = tests[0]["voices"]
+        tests = [{"file": f.name, "talker": str(f), "made_from": str(q8) if q8 and f != q8 else None, "voices": voices} for f in files]
+    if gone := [t["talker"] for t in tests if not r.dry and not Path(t["talker"]).is_file()]:
+        raise SystemExit(f"no model file at {', '.join(gone)}: run the stage that converts it, or name your files with --files")
+    voices = tests[0]["voices"]
+    own = r.paths.get("language_lines")
+    if not own and not r.paths.get("fleurs") and not r.dry:
+        raise SystemExit("there are no sentences to read: set FLEURS_ROOT to google/fleurs as downloaded, or LANGUAGE_LINES to a file of "
+                         "your own (docs/commands.md)")
+    r.run("languages", [r.py, SRC / "language_lines.py", *(["--own", own] if own else ["--fleurs", r.path("fleurs")]), "--settings",
+                        json.dumps({**s["sentences"], "lines": s["rule"]["lines"]}), "--out", work])
+    base = base_with_voice(r, voices, work)
+    first = None
+    if r.dry or r.paths.get("baseline_gguf"):
+        first = {"talker": str(one_talker(r, r.path("baseline_gguf"))), "voice": r.cfg["eval"]["baseline_speaker"]}
+    else:
+        print("NOTE BASELINE_GGUF is not set. The base does not speak Cantonese, so Cantonese needs v0.0.1 to compare with: it will be not shown")
+    r.run("languages", [r.py, SRC / "language_check.py", "--tests",
+                        json.dumps([{**{k: t[k] for k in ("file", "talker", "made_from")}, "voice": x} for t in tests for x in t["voices"]]),
+                        "--base", json.dumps({x: str(base) for x in voices}), *(["--first-release", json.dumps(first)] if first else []),
+                        "--settings", json.dumps(s), "--out", work])
+    if r.dry:
+        print(f"would write {r.work / 'records' / 'tests'}/languages--<file>--<voice>.json for {len(tests)} files, and stop with an error on a veto")
+        return
+    res, bad, open_, wrote = json.loads((work / "result.json").read_text(encoding="utf-8")), [], [], []
+    for t in res["tests"]:
+        parts = {x: {"word": a["word"], "why": a["why"], "numbers": {k: y for k, y in a.items() if k not in ("word", "why")}} for x, a in t["languages"].items()}
+        wrote.append(str(v.write(r.work / "records", test="languages", file={"name": t["name"], "sha256": t["sha256"]}, voice=t["voice"], parts=parts,
+                                 languages=[x for x, a in parts.items() if a["word"] != v.NOT_SHOWN], against=t["against"], material=material_of(r, "languages"),
+                                 rule=rule_of(r, "languages"), report=str(work / "result.json"), recipe_commit=code_commit(),
+                                 not_tested=["accent, tone and whether it sounds natural", "numbers, names in another script and long passages",
+                                             f"a loss under {s['rule']['margin']}"])))
+        for word, into in ((v.VETO, bad), (v.NOT_SHOWN, open_)):
+            if some := [x for x, a in parts.items() if a["word"] == word]:
+                into.append(f"{t['file']}, {t['voice']}: {', '.join(some)}")
+    r.record("languages", {"tests": wrote, "vetoed": bad, "not_shown": open_, "seconds": res["seconds"]})
+    if open_:
+        print("NOT SHOWN, which is not a pass: " + "; ".join(open_))
+    if bad:
+        raise SystemExit("languages rejects " + "; ".join(bad))
 
 
 # ---------------------------------------------------------------------------------------------------- 8. pages
@@ -1242,7 +1397,7 @@ def stage_status(r: Recipe) -> None:
 STAGES = {"check": stage_check, "select": stage_select, "cleanup": stage_cleanup, "sets": stage_sets,
           "train-lang": stage_train_lang, "train-spk": stage_train_spk, "bake": stage_bake, "convert": stage_convert,
           "render": stage_render, "gate": stage_gate, "card": stage_card, "pages": stage_pages, "status": stage_status,
-          "score": stage_score, "verify": stage_verify, "row-start": stage_row_start, "row-lines": stage_row_lines,
+          "languages": stage_languages, "score": stage_score, "verify": stage_verify, "row-start": stage_row_start, "row-lines": stage_row_lines,
           "row-clips": stage_row_clips, "row-train": stage_row_train, "row-package": stage_row_package,
           "row-convert": stage_row_convert, "row-verify": stage_row_verify}
 
@@ -1253,8 +1408,10 @@ def main() -> int:
     ap.add_argument("--dry-run", action="store_true", help="print what the stage would run, and run nothing")
     ap.add_argument("--config", type=Path, default=ROOT / "recipe.toml")
     ap.add_argument("--profile", help="lay [profile.NAME] over the config (required by run, verify, requant-check)")
-    ap.add_argument("--q8", type=Path, help="requant-check: the published q8_0 talker")
-    ap.add_argument("--files", type=Path, nargs="+", help="row-verify: check these files instead of the ones the stages made")
+    ap.add_argument("--q8", type=Path, help="requant-check: the published q8_0 talker; languages: the 8-bit file "
+                    "that the 4-bit ones in --files were made from")
+    ap.add_argument("--files", type=Path, nargs="+", help="row-verify, languages: these files instead of the ones the "
+                    "stages made")
     a = ap.parse_args()
     try:
         sys.stdout.reconfigure(encoding="utf-8")
@@ -1271,6 +1428,8 @@ def main() -> int:
         stage_requant_check(r, a.q8)
     elif a.stage == "row-verify":
         stage_row_verify(r, a.files)
+    elif a.stage == "languages":
+        stage_languages(r, a.files, a.q8)
     else:
         STAGES[a.stage](r)
     return 0
