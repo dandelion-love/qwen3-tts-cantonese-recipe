@@ -17,7 +17,7 @@ export LANG_SELECTED_DIR=~/datasets/cv-lang-v22    # or: a set already selected 
 export SPEAKER_SELECTED_DIR=~/datasets/cv-voice6   #     is run for it, only ingest (see above)
 export VOICE_SOURCE=~/models/release-merged        # a merged checkpoint carrying the chosen rows 3000 and 3001; leave
                                                    #     it unset for your own voice, and set [bake].voice_audio
-export BASELINE_GGUF=~/.qwen-tts-gguf/v0.0.1       # v0.0.1 converted to GGUF
+export BASELINE_GGUF=~/.qwen-tts-gguf/v0.0.1       # the published v0.0.1 (see "The baseline" below)
 export EVAL_LINES=~/eval/held-out-lines.jsonl      # {"digest", "text"} per line, 200 lines
 export EVAL_PROSE=~/eval/prose                     # <id>.txt: title, blank line, paragraphs; plus about.json
 export FLEURS_ROOT=~/datasets/fleurs               # google/fleurs: sentences read aloud in many languages (below)
@@ -128,7 +128,7 @@ python recipe.py languages --files MY-q4_0.gguf --q8 MY-q8_0.gguf      # a 4-bit
 ```
 
 - **The base with your voice** is what a build is compared with. The stage makes it from `TTS_BASE_MODEL` and the voice rows in your export, and keeps it. If you have the file already, set `BASE_VOICE_GGUF`. Files that you name with `--files` are asked for the voices in `[eval].voices`.
-- **Cantonese** is compared with v0.0.1, so it needs `BASELINE_GGUF`. The Mandarin answer needs a sound check of SenseVoice on people's Cantonese recordings, so keep `yue_hant_hk` in the download.
+- **Cantonese** is compared with v0.0.1, so it needs [`BASELINE_GGUF`](#the-baseline-v001). The Mandarin answer needs a sound check of SenseVoice on people's Cantonese recordings, so keep `yue_hant_hk` in the download.
 - **Your own sentences.** Set `LANGUAGE_LINES` to a file with one JSON object a line. `language` is a name from `src/language_text.py`, and `audio` is a recording of a person who reads the sentence. A language needs 24 sentences, or 48 for a second look. Without recordings the stage cannot tell whether the recognisers can score the language.
 
   ```json
@@ -151,6 +151,16 @@ python recipe.py endings --files MY-q4_0.gguf --q8 MY-q8_0.gguf       # a 4-bit 
 - **The prose.** At least 40 passages, and 24 pieces of 36 characters or more. Ours was three stories. With less, the test says what is missing and does not start.
 - **Where it goes.** Clips and readings lie in `$RECIPE_WORK/endings`. The command goes on where it was stopped. A rebuilt file is rendered again.
 - **Time.** Our own run of the same steps, two files with both looks, took 93 minutes on a 12 GB RTX 3080 Ti.
+
+A 4-bit file is compared with its 8-bit file alone. To publish only the 4-bit one, test the 8-bit file too: [is it ready?](#is-it-ready-recipepy-ready)
+
+## The baseline: v0.0.1
+
+```bash
+hf download jmtl/hk-cantonese-cc0-qwen3-tts-GGUF --revision v0.0.1 --local-dir ~/.qwen-tts-gguf/v0.0.1
+```
+
+The tests know the file by its sha256 and refuse any other one. [Why, and how to use a baseline of your own](release-gate.md#what-counts-as-v001). If you change `BASELINE_GGUF`, the results from before are stale. Move `$RECIPE_WORK/eval` and `$RECIPE_WORK/pages` away before you render again.
 
 ## When a test cannot tell
 
@@ -179,7 +189,7 @@ python recipe.py listened --reject hk_voice_343-q4_0 --why "<why>"              
 
 ## Is it ready? `recipe.py ready`
 
-Set the same paths as for the tests (`EVAL_LINES`, `EVAL_PROSE`). Without them `ready` cannot tell whether the texts have changed, and it says "stale".
+Set the same paths as for the tests (`EVAL_LINES`, `EVAL_PROSE`, `BASELINE_GGUF`, and `BASE_VOICE_GGUF` if you set it for `languages`). Without them `ready` cannot tell whether the texts or the models have changed, and it says "stale".
 
 [What each result means](release-gate.md#is-it-ready). It takes a few seconds, most of them for hashing the files. The table also goes to `$RECIPE_WORK/records/ready.json`.
 
@@ -187,6 +197,16 @@ Set the same paths as for the tests (`EVAL_LINES`, `EVAL_PROSE`). Without them `
 python recipe.py ready --profile 1_7b
 python recipe.py ready --files MY-q8_0.gguf MY-q4_0.gguf --q8 MY-q8_0.gguf     # files that you name
 ```
+
+To publish **only the 4-bit file**, the 8-bit one has to get through `endings` and `languages` as well:
+
+```bash
+python recipe.py endings --files MY-q8_0.gguf MY-q4_0.gguf --q8 MY-q8_0.gguf
+python recipe.py languages --files MY-q8_0.gguf MY-q4_0.gguf --q8 MY-q8_0.gguf
+python recipe.py ready --files MY-q4_0.gguf --q8 MY-q8_0.gguf
+```
+
+If the 8-bit file fails one of them, the 4-bit file's row stays open and says why.
 
 `render`, `gate` and `pages` judge the files that this build made. For files that you name, only `languages` and `endings` take `--files`.
 

@@ -176,14 +176,14 @@ def spoken(t: Scores, language: str, look: int, who: str) -> dict:
 
 def try_reader(t: Scores, base: str, first: str | None) -> tuple[str | None, dict]:
     """May the third recogniser be believed? It has to name the Chinese in people's recordings of both kinds, in the untouched
-    base's Mandarin and, when there is a v0.0.1 (`first`), in that one's Cantonese. One answer for every first-look sentence."""
+    base's Mandarin and, when there is a baseline (`first`, v0.0.1), in that one's Cantonese. One answer for every first-look sentence."""
     got, missed = {}, []
     for who, language, need in ((PEOPLE, "mandarin", "reader_people"), (PEOPLE, "cantonese", "reader_people"),
                                 (base, "mandarin", "reader_built"), (first, "cantonese", "reader_built")):
         if who is None:
             continue
         p = [t.get(who, i, 0).get("cantonese") for i in t.lines(language, 1)]
-        what = f"recordings of people who speak {language}" if who == PEOPLE else f"{language} clips of {'the untouched base' if who == base else 'v0.0.1'}"
+        what = f"recordings of people who speak {language}" if who == PEOPLE else f"{language} clips of {'the untouched base' if who == base else 'the baseline'}"
         if None in p:
             raise Missing(f"{READER} did not read {p.count(None)} of {len(p)} {what}")
         n = sum(heard_as(x, language) for x in p)

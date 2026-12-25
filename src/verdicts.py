@@ -35,8 +35,16 @@ from pathlib import Path
 FORM = 1
 PASS, VETO, NOT_SHOWN = WORDS = ("pass", "veto", "not shown")
 EIGHT = "its 8-bit file"            # `what` in "against" when a 4-bit file was compared with the file it was made from
+BASE = "the untouched base"
+FIRST, OWN = "v0.0.1", "a baseline of your own"      # what BASELINE_GGUF names. The file's hash says which, never a path or a setting
+# qwen-talker-hk-cantonese-cc0-v0.0.1-q8_0.gguf of jmtl/hk-cantonese-cc0-qwen3-tts-GGUF, tag v0.0.1
+FIRST_SHA256 = "33502b2035f97d7f458248d91e965a6800026549d382c5e8e300176027c70b67"
 NEED = ("form", "test", "file", "voice", "word", "parts", "set_aside", "not_tested", "languages", "against", "material", "rule",
         "report", "recipe_commit", "made", "earlier")
+
+
+def baseline_name(sha256: str) -> str:
+    return FIRST if sha256 == FIRST_SHA256 else OWN
 
 
 def rule_sha(settings: dict, *code: Path) -> str:

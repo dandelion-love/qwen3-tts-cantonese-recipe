@@ -19,7 +19,7 @@ import time
 from pathlib import Path
 
 import build_ab_page as bab
-from verdicts import NOT_SHOWN, PASS, VETO
+from verdicts import NOT_SHOWN, PASS, VETO, baseline_name
 
 DECISION, ANSWERS, SAME = "the owner's decision", "the answers", "the same-clip cards"
 
@@ -88,7 +88,7 @@ def arms(root: Path, settings: dict, baseline: str) -> dict[str, dict]:
             said = f"{n['cards']} cards, read best on {n['read_best']}, mean rating {n['mean_rating']}, {n['characters_marked']} characters marked"
             out[arm] = {"file": {"name": f["name"], "sha256": f["sha256"]}, "voice": f["speaker"], "report": str(p.with_name("answers.json")), "code": codes[-1]["code"],
                         "texts": key["texts_sha256"], "not_tested": left,
-                        "against": [{"what": "v0.0.1", "name": first["name"], "sha256": first["sha256"], "voice": first["speaker"]}] if first else [],
+                        "against": [{"what": baseline_name(first["sha256"]), "name": first["name"], "sha256": first["sha256"], "voice": first["speaker"]}] if first else [],
                         "parts": {DECISION: {"word": mine["word"], "why": mine["why"], "numbers": n} if mine else
                                   {"word": NOT_SHOWN, "why": f"the owner of the release has not decided. Heard: {said}", "numbers": n}, **parts}}
     return out

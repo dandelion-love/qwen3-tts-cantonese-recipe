@@ -48,10 +48,9 @@ import language_rule as rule_  # noqa: E402
 import language_text as lt  # noqa: E402
 from language_rule import NOT_SHOWN, PASS, PEOPLE, RECOGNISERS, VETO  # noqa: E402
 from row_clips import read_rows, sha_file, write_whole  # noqa: E402
-from verdicts import EIGHT  # noqa: E402
+from verdicts import BASE, EIGHT, FIRST, baseline_name  # noqa: E402
 
 FRAMES_PER_S = 12.5                 # of the sound codec
-BASE, FIRST_RELEASE = "the untouched base", "v0.0.1"
 WHISPER = "openai/whisper-large-v3"
 SILENT = "No speech codes generated"        # what the renderer says when the model ends a clip before its first sound
 CHINESE = ("mandarin", "cantonese")
@@ -317,7 +316,8 @@ class Check:
             self.models[self.tests[-1]["base"]]["ask"].update(lt.BASE_NAMES)
             if eight:
                 self.models[eight]["ask"].update(asked(self.models[eight]["names"], settings["meant"])[0])
-        self.first = self.model(first_release["talker"], first_release["voice"], FIRST_RELEASE) if first_release else None
+        self.first = self.model(first_release["talker"], first_release["voice"], FIRST) if first_release else None
+        self.first_name = baseline_name(self.models[self.first]["sha256"]) if self.first else None
         if self.first:
             self.models[self.first]["ask"].setdefault("cantonese", "chinese")
         limits = {}
@@ -437,7 +437,7 @@ class Check:
     def reference(self, language: str, test: dict) -> tuple[str, str] | None:
         """What a build is compared with in a language: (its name in words, its clips)."""
         if language == "cantonese":
-            return (FIRST_RELEASE, self.first) if self.first else None
+            return (self.first_name, self.first) if self.first else None
         return BASE, test["base"]
 
     def others(self, language: str, test: dict) -> dict[str, str]:
@@ -587,7 +587,7 @@ class Check:
             answers.update({x: {"word": NOT_SHOWN, "why": why} for x, why in test["left"].items()})
             order = [*lt.LANGUAGES]
             answers = dict(sorted(answers.items(), key=lambda kv: order.index(kv[0]) if kv[0] in order else len(order)))
-            against = {EIGHT: test["eight"], BASE: test["base"], FIRST_RELEASE: self.first if "cantonese" in answers else None}
+            against = {EIGHT: test["eight"], BASE: test["base"], self.first_name: self.first if "cantonese" in answers else None}
             out.append({"file": test["file"], "name": Path(test["talker"]).name, "sha256": self.models[test["who"]]["sha256"], "voice": test["voice"], "languages": answers,
                         **({"failed_clips_in_all": count} if count else {}),
                         "against": [{"what": k, "name": self.models[w]["talker"].name, "sha256": self.models[w]["sha256"], "voice": self.models[w]["voice"]}

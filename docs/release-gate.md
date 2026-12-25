@@ -20,9 +20,9 @@ One veto rejects the build: the command writes its records and then ends with an
 
 - **Which languages.** Every name that the model file lists, and the ten languages of the base. A name that nobody explained is not shown. Say what a name means in your model under `[languages.meant]` in `recipe.toml`. Here `chinese` means Cantonese.
 - **Mandarin and Cantonese** are written with the same characters, so the text cannot show which one was spoken. A third recogniser, SenseVoice, says that. A file that has no name of its own for Mandarin is asked for `chinese`, as the base is. That is how a lost Mandarin shows.
-- **Cantonese is compared with v0.0.1,** because the base does not speak it. Without `BASELINE_GGUF` it is not shown.
+- **Cantonese is compared with v0.0.1,** because the base does not speak it. Without `BASELINE_GGUF` it is not shown. [Another file there is refused](#what-counts-as-v001).
 - **The sentences** are not in this repository. They come from google/fleurs, which [you download](commands.md#every-language-recipepy-languages), by the rule written in `src/language_lines.py`. Or give your own. The first look is 24 sentences, one clip each. A language that stays open gets 24 more, and a second clip of all 48.
-- **A build that sounds the same as the base,** sample for sample, passes, and the reason says so. A build that only got a row for one more language is like that in its other languages. If both names lead to the same file, nothing is shown.
+- **A build that sounds the same as the base,** sample for sample, passes, and the reason says so. A build that only got a row for one more language is like that in its other languages. If `BASE_VOICE_GGUF` names a file under test, its 8-bit file or the baseline, the command refuses to start.
 - **Every file is tested by itself.** `convert` makes an 8-bit file and a 4-bit one, and both are rendered. The 4-bit file is compared with the 8-bit file it was made from, and with the base. It passes when it passes against the 8-bit file and shows no clear loss against the base. A 4-bit file that you name without its 8-bit file is compared with the base alone, and [`ready`](#is-it-ready) does not accept that.
 
 **Clips with a known answer come first.** Some have to pass, and some have to fail. If one comes out wrong, that language gets no verdict, and no veto either:
@@ -57,7 +57,7 @@ The rule tries itself too, before every use: `[languages.rule]` has to give the 
 
 `python recipe.py endings` reads your long prose with each file and counts the clips that stop too early. An ending is **lost** when both recognisers, Qwen3-ASR and SenseVoice, miss at least its last two characters.
 
-- **What it is compared with.** The 4-bit file with the 8-bit file it was made from. Any other file with v0.0.1, the first release, so set `BASELINE_GGUF`. Both read the same pieces from the same starting numbers. With nothing to compare with, the test is not shown. If `BASELINE_GGUF` names the tested file itself, the test refuses to start, and so does `gate`. A 4-bit file that passes may still lose the endings that its 8-bit file loses, and the record says so.
+- **What it is compared with.** The 4-bit file with the 8-bit file it was made from. Any other file with v0.0.1, the first release, so set `BASELINE_GGUF` ([another file there is refused](#what-counts-as-v001)). Both read the same pieces from the same starting numbers. With nothing to compare with, the test is not shown. If `BASELINE_GGUF` names the tested file itself, the test refuses to start, and so does `gate`. A 4-bit file that passes may still lose the endings that its 8-bit file loses. The record says so, and [`ready`](#is-it-ready) asks for the 8-bit file's own result too.
 - **What it reads.** The stories in `EVAL_PROSE`, cut in two ways: as `render` cuts them, and at the ends of sentences only. That is three clips of each piece. If the answer is still open, the pieces of 36 characters or more are read eight times more.
 - **How it decides.** It counts by passage, because one bad piece can fail again and again. A sign test asks whether more passages got worse than better. The limits are under `[endings.rule]` in `recipe.toml`.
 - **What else can reject a file.** More clips that fail (silent, or cut off at the limit), or more misread text.
@@ -66,6 +66,14 @@ The rule tries itself too, before every use: `[languages.rule]` has to give the 
 **What it says about our own release.** We gave this code the saved clips and readings of v0.0.5's two files: 749 clips from each, 48 passages of three stories. The first look left it open. After the second, the 4-bit file had lost 27 endings and the 8-bit file 7. Twelve passages were worse and one was better (p = 0.0017). So `endings` **rejects v0.0.5's 4-bit file**. The counts are in `src/test_endings.py`, and the test repeats the verdict.
 
 **What it cannot hear.** Endings in other languages. Beginnings. A last word that is there but slurred. One lost character. And with less than 40 passages of long prose it does not start.
+
+## What counts as v0.0.1
+
+A test that compares a build with one of your own older builds would pass whatever both have lost. So the tests know v0.0.1 by its sha256, and a folder's name counts for nothing. It is `qwen-talker-hk-cantonese-cc0-v0.0.1-q8_0.gguf`, and its sha256 begins with `33502b2035f9` (all of it is in `src/verdicts.py`). [Download it](commands.md#the-baseline-v001). A copy that you convert yourself may differ, and is then refused.
+
+- **`languages`, `endings`, `render` and `pages` refuse any other file** in `BASELINE_GGUF` before they start. `gate` also refuses clips that another baseline read.
+- **To compare with a file of your own,** write its sha256 and a reason in `own_baseline` under `[eval]` in `recipe.toml`, and its voice in `baseline_speaker`. The records and `ready` then call it "a baseline of your own" and never v0.0.1. Give the reason on the model page.
+- **The untouched base** has no such hash, because it holds your voice. `languages` makes it for you. If you name a file yourself in `BASE_VOICE_GGUF`, `ready` prints its name and hash, and nobody checks that it was never trained.
 
 ## Cantonese in detail
 
@@ -119,16 +127,18 @@ Part C is the owner's ear. `recipe.py pages` builds a blind page, whose id you w
 | **pass** | The test passed on this very file | yes |
 | **set aside** | The owner of the release decided that it does not count here. The reason is shown | yes, with the reason on the model page |
 | **missing** | Nobody made this test on this file, or a language that the file lists has no result | no |
-| **stale** | The test belongs to an older file, or the rule, the sentences or the 8-bit file have changed since. Or the sentences are not there, so nobody can tell. Or a 4-bit file was not compared with its 8-bit file | no |
+| **stale** | The test belongs to an older file, or something has changed since: the rule, the sentences, the 8-bit file, the baseline or the untouched base. Or one of them is not there, so nobody can tell. Or a 4-bit file was not compared with its 8-bit file | no |
 | **not shown** | The test could not tell, or the file was compared with itself, or the owner has not decided after the listen | no |
 | **rejected** | The test found a fault | no |
 
 With anything but the first two, the command ends with an error. Under the table it says what to do, in order, with the commands.
 
-- **The 4-bit file is a model of its own.** The 8-bit file's results do not count for it. `endings` and `languages` have to compare it with the 8-bit file it was made from. If you name your files yourself, name that one with `--q8`.
+- **The 4-bit file is a model of its own.** The 8-bit file's results do not count for it. `endings` and `languages` have to compare it with the 8-bit file it was made from. If you name your files yourself, name that one with `--q8`. A file there that is not 8-bit is refused.
+- **A 4-bit file that you publish alone** still needs its 8-bit file to get through `endings` and `languages`. The 4-bit file is judged against it there, so a loss that both have does not show. The 8-bit file needs no `gate` and no listen for that. [The commands](commands.md#is-it-ready-recipepy-ready).
 - **An earlier rejection stays in the table.** If a test rejected this very file before and passes it now, the row says so.
 - **Every voice that a file lists is asked for,** also one that you did not mean to publish. Take it out of the file, test it, or set it aside with a reason.
 - **Only the owner of the release sets a test aside,** in `recipe.toml` under `[[set_aside]]`. An entry names the test, the part, the voice, the file's hash and a reason. For a whole test, write `part = "*"`: the table then lists the parts that were rejected. Without a reason it does not count. A new build has another hash, so it needs a new decision.
 - **The listen is part of it.** `recipe.py listened` stores the listener's answers and the owner's decision, for the files that the page played. No score can stand in for either. If the page had no same-clip cards, the row says so.
 - **It guards against mistakes, not against cheating.** The records are plain files. Somebody who edits one by hand can make it say pass.
+- **It takes your word for which 8-bit file a 4-bit one was made from.** It checks that the tests used the file that you name now, not that the 4-bit file came from it.
 - **It does not see the sound codec.** `qwen-tokenizer-12hz-q8_0.gguf` is published with the model files, and no record names the one that the tests used. If you change it, make the tests again.

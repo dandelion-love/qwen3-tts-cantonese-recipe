@@ -99,6 +99,9 @@ class Case(unittest.TestCase):
         self.prose = prose(self.tmp / "prose")
         for n in ("eight.gguf", "four.gguf", "first.gguf"):
             (self.tmp / n).write_bytes(n.encode())
+        pin = mock.patch.object(verdicts, "FIRST_SHA256", en.sha_big(self.tmp / "first.gguf"))
+        pin.start()
+        self.addCleanup(pin.stop)
         said = mock.patch("builtins.print")
         said.start()
         self.addCleanup(said.stop)
@@ -229,14 +232,17 @@ class Run(Case):
 
     def test_the_8_bit_file_is_compared_with_the_first_release(self):
         self.assertEqual(self.words(four=False), (PASS, PASS, PASS))
-        self.assertEqual((self.last["against"][0]["what"], self.last["against"][0]["voice"]), (en.FIRST_RELEASE, "first"))
+        self.assertEqual((self.last["against"][0]["what"], self.last["against"][0]["voice"]), (verdicts.FIRST, "first"))
+        with mock.patch.object(verdicts, "FIRST_SHA256", "0" * 64):
+            self.words(four=False, out="own")
+        self.assertEqual(self.last["against"][0]["what"], verdicts.OWN, "the hash gives the name")
         self.assertEqual(self.words(four=False, first=False, out="alone"), (NOT_SHOWN,) * 3)
         self.assertIn("BASELINE_GGUF", self.last["parts"][en.LOST]["why"])
 
     def test_a_file_that_is_compared_with_itself_is_refused(self):
         lossy = {n: lambda cut, salt, s, i: 3 if i % 4 == 0 else 0 for n in ("eight.gguf", "first.gguf")}
         (self.tmp / "first.gguf").write_bytes((self.tmp / "eight.gguf").read_bytes())
-        self.refused("the 8-bit file: v0.0.1, which it is compared with, is this very file", self.world, four=False, drops=lossy)
+        self.refused("which it is compared with, is this very file, and no file loses more than itself. Set BASELINE_GGUF", self.world, four=False, drops=lossy)
         (self.tmp / "four.gguf").write_bytes((self.tmp / "eight.gguf").read_bytes())
         self.refused("Name its 8-bit file with --q8", self.world, drops=lossy)
         self.assertEqual(self.machine.rendered, [], "before anything is rendered")
@@ -272,6 +278,9 @@ class Stage(Case):
             with mock.patch.object(sys, "argv", [str(c) for c in cmd[1:]]), mock.patch.object(en, "Machine", lambda out, **k: StandIn(out, lossy)):
                 self.assertEqual(en.main(), 0)
         r.run = program
+        kinds = mock.patch.object(recipe, "tensor_types", lambda p: {8, 2} if p.name == "four.gguf" else {8})      # these are no real files
+        kinds.start()
+        self.addCleanup(kinds.stop)
         files = [self.tmp / "eight.gguf", self.tmp / "four.gguf"]
         self.refused("endings rejects four.gguf, my_voice: lost endings", recipe.stage_endings, r, files, files[0])
         got = {x["file"]["name"]: x for x in verdicts.read_all(self.tmp / "work/records")}

@@ -626,7 +626,7 @@ class Whole(Case):
             (self.tmp / n).write_text(f"{(self.tmp / 'good.gguf').as_posix()} same", encoding="utf-8")
         (got,), res = self.words("good.gguf")
         self.assertEqual((got["cantonese"], got["english"]), (lr.NOT_SHOWN, lr.PASS))
-        self.assertIn("v0.0.1, which it is compared with, is this very file", res["tests"][0]["languages"]["cantonese"]["why"])
+        self.assertIn(f"{verdicts.OWN}, which it is compared with, is this very file", res["tests"][0]["languages"]["cantonese"]["why"])
 
     def test_without_the_first_release_cantonese_is_not_shown(self):
         (got,), res = self.words("good.gguf", first=False)
@@ -761,7 +761,9 @@ class Stage(Whole):
 
     def stage(self, *files, q8=None, **paths):
         r = self.recipe(**paths)
-        return silent(recipe.stage_languages, r, [self.tmp / f for f in files] or None, self.tmp / q8 if q8 else None)[1]
+        with mock.patch.object(verdicts, "FIRST_SHA256", lc.sha_big(self.tmp / "first.gguf")), \
+                mock.patch.object(recipe, "tensor_types", lambda p: {8, 2} if p.name == "small.gguf" else {8}):      # these are no real files
+            return silent(recipe.stage_languages, r, [self.tmp / f for f in files] or None, self.tmp / q8 if q8 else None)[1]
 
     def records(self):
         return {(x["file"]["name"], x["voice"]): x for x in verdicts.read_all(self.tmp / "work" / "records")}
@@ -775,7 +777,7 @@ class Stage(Whole):
         self.assertEqual((x["test"], x["word"], x["file"]["sha256"]), ("languages", verdicts.NOT_SHOWN, lc.sha_big(self.tmp / "good.gguf")))
         self.assertEqual(set(x["parts"]), set(lt.LANGUAGES))
         self.assertEqual(x["languages"], [n for n in lt.LANGUAGES if n in self.ALL])
-        self.assertEqual([a["what"] for a in four["against"]], [lc.EIGHT, lc.BASE, lc.FIRST_RELEASE])
+        self.assertEqual([a["what"] for a in four["against"]], [lc.EIGHT, lc.BASE, verdicts.FIRST])
         r = self.recipe()
         self.assertEqual(verdicts.stale(x, lc.sha_big(self.tmp / "good.gguf"), recipe.rule_of(r, "languages")["sha256"], recipe.material_of(r, "languages")["sha256"]), [])
         r.cfg["languages"]["rule"] = {**RULE, "margin": 0.04}
@@ -860,6 +862,9 @@ class Records(Case):
                 p = Path(t) / "eval/short" / arm / "run.json"
                 p.parent.mkdir(parents=True)
                 p.write_text(json.dumps({"talker": f"{c}.gguf", "talker_md5": "x", "lines_sha256": "b" * 64}), encoding="utf-8")
+            for x in (mock.patch.object(recipe, "baseline", lambda r: {"name": "f.gguf", "sha256": "f" * 64}), mock.patch.object(verdicts, "FIRST_SHA256", "f" * 64)):
+                x.start()
+                self.addCleanup(x.stop)
             dest = Path(t) / "gate.json"
             tests = {"A1_edges": {"lead": {}}, "A2_length_bars": {"run": False}, "A4_cer": {"vetoed": False}, "A7_liveliness": {"vetoed": True}, "A8_skipped": {"vetoed": False}}
             dest.write_text(json.dumps({"tests": tests}), encoding="utf-8")
@@ -870,6 +875,7 @@ class Records(Case):
             recipe.record_gate(r, voice, dest)
             x, = verdicts.read_all(Path(t) / "records")
             self.assertEqual((x["test"], x["word"], x["parts"]["A7_liveliness"]["word"], x["set_aside"]), ("gate", "pass", "veto", {"A7_liveliness": None}))
+            self.assertEqual([a["what"] for a in x["against"]], [verdicts.FIRST])
             self.assertEqual((x["file"]["sha256"], sorted(x["parts"])), ("a" * 64, ["A4_cer", "A7_liveliness", "A8_skipped"]))
             tests["A8_skipped"]["vetoed"] = True
             dest.write_text(json.dumps({"tests": tests}), encoding="utf-8")

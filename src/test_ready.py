@@ -57,9 +57,14 @@ class Case(unittest.TestCase):
         r.cfg = copy.deepcopy(r.cfg)
         r.cfg["set_aside"] = []
         r.cfg["bake"]["voices"] = {VOICE: 3000}
-        r.paths = {"work": str(self.tmp / "work"), "store": str(self.tmp / "store"), "baseline_gguf": str(self.tmp / "first"), "eval_prose": str(self.tmp / "prose")}
+        r.paths = {"work": str(self.tmp / "work"), "store": str(self.tmp / "store"), "baseline_gguf": str(self.tmp / "first"), "eval_prose": str(self.tmp / "prose"),
+                   "base_voice_gguf": str(self.tmp / "base")}
         self.eight, self.four = (self.tmp / "gguf" / f"recipe-h1{x}" / f"qwen-talker-recipe-h1{y}.gguf" for x, y in (("", "-q8_0"), ("-q4_0", "-q4_0")))
-        talker(self.tmp / "first/qwen-talker-first.gguf", ("hk_cantonese_speaker",), word="first")
+        self.first = talker(self.tmp / "first/qwen-talker-first.gguf", ("hk_cantonese_speaker",), word="first")
+        self.base = talker(self.tmp / "base/qwen-talker-base.gguf", word="base")
+        pin = mock.patch.object(verdicts, "FIRST_SHA256", recipe.sha256(self.first))
+        pin.start()
+        self.addCleanup(pin.stop)
 
     def files(self, **k):
         talker(self.eight, word="eight", **k)
@@ -148,6 +153,9 @@ class Folders(Case):
     def test_the_gate_refuses_clips_of_one_file_on_both_sides(self):
         self.files()
         measured = mock.patch.object(recipe, "ingest_short", side_effect=AssertionError("nothing may be measured"))
+        now = mock.patch.object(recipe, "baseline", lambda r: {"name": "V1.gguf", "sha256": "f" * 64})
+        now.start()
+        self.addCleanup(now.stop)
         for same in ("eight", "four"):
             self.short(**{"eight": "a", "four": "c", "V1": "f", same: "f"})
             with self.subTest(same=same), measured:
@@ -189,10 +197,12 @@ class Table(Case):
         parts = words or ({"english": "pass", "mandarin": "pass", "cantonese": "pass"} if test == "languages" else {ready.DECISION: "pass", ready.SAME: "pass"} if test == "listening" else {"x": "pass"})
         if test == "languages" and not words:
             parts = {x: "pass" for x in self.needed(file)}
+        with_ = {verdicts.EIGHT: eight} if eight else {verdicts.FIRST: recipe.sha256(self.first)}
+        with_ |= {verdicts.BASE: recipe.sha256(self.base), verdicts.FIRST: recipe.sha256(self.first)} if test == "languages" else {}
+        with_ |= dict(against)
         verdicts.write(self.r.work / "records", test=test, file={"name": file.name, "sha256": recipe.sha256(file)}, voice=voice, languages=[], report="r", recipe_commit="c",
                        parts={k: {"word": w, "why": "because", "numbers": {}} for k, w in parts.items()}, set_aside=set_aside, material={"what": "x", "sha256": self.material[test]},
-                       rule=recipe.rule_of(self.r, test), against=[{"what": "its 8-bit file", "name": "n", "sha256": eight, "voice": voice}] if eight else
-                       [{"what": w, "name": "n", "sha256": s, "voice": voice} for w, s in against])
+                       rule=recipe.rule_of(self.r, test), against=[{"what": w, "name": "n", "sha256": s, "voice": voice} for w, s in with_.items() if s])
 
     def needed(self, file):
         import language_check as lc
@@ -245,12 +255,14 @@ class Table(Case):
 
     def test_a_4_bit_file_that_was_asked_again_without_its_8_bit_file(self):
         self.all()
-        first = [("v0.0.1", recipe.sha256(self.tmp / "first/qwen-talker-first.gguf"))]
         for t in ("endings", "languages"):
             self.record(t, self.four, words={x: "veto" for x in self.needed(self.four)}, eight=recipe.sha256(self.eight))
-            self.record(t, self.four, against=first)
+            self.record(t, self.four)
         said = self.not_ready((("4", VOICE, "endings"), "stale"), (("4", VOICE, "languages"), "stale"))
-        self.assertEqual(said.count("it was not compared with its 8-bit file: run it with --q8"), 2)
+        self.assertEqual(said.count("it was not compared with its 8-bit file: run it without --files, and it takes both files"), 2)
+        self.assertNotIn("--q8", said)
+        said = self.refused("NOT READY", recipe.stage_ready, self.r, [self.eight, self.four], self.eight)
+        self.assertEqual(said.count("it was not compared with its 8-bit file: run it with --q8"), 2, "files that somebody named")
         # and when it passes with it, the table still says what came before
         for t in ("endings", "languages"):
             self.record(t, self.four, eight=recipe.sha256(self.eight))
@@ -261,14 +273,166 @@ class Table(Case):
     def test_a_4_bit_file_that_is_named_without_its_8_bit_file(self):
         self.all()
         self.refused("Name the 8-bit file with --q8", recipe.stage_ready, self.r, [self.eight, self.four])
-        self.refused("Name the 8-bit file with --q8", recipe.stage_ready, self.r, [self.four], self.four)
+        self.refused("is not an 8-bit file", recipe.stage_ready, self.r, [self.four], self.four)
         self.assertIn("READY", self.quiet(recipe.stage_ready, self.r, [self.eight, self.four], self.eight))
+
+    def ready_or(self, *a, **k):
+        """What `ready` prints, and what it ends with."""
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            try:
+                recipe.stage_ready(self.r, *a, **k)
+            except SystemExit as e:
+                return f"{out.getvalue()}\n{e}"
+        return out.getvalue()
+
+    def test_another_baseline_than_the_one_that_is_there_now(self):
+        """BASELINE_GGUF pointed somewhere else while one test ran. The label says v0.0.1 all the same."""
+        for test, rows in (("gate", "84"), ("listening", "84"), ("languages", "84"), ("endings", "8")):
+            with self.subTest(test=test):
+                self.all()
+                for f in rows:
+                    file = self.eight if f == "8" else self.four
+                    self.record(test, file, eight=recipe.sha256(self.eight) if f == "4" and test == "languages" else None, against=[("v0.0.1", "e" * 64)])
+                said = self.not_ready(*(((f, VOICE, test), "stale") for f in rows))
+                self.assertIn(f"it was compared with another baseline (eeeeeeeeeeee) than the one that is there now ({recipe.sha256(self.first)[:12]})", said)
+                self.assertRegex(said, r"\d\. .*recipe\.py " + ("pages" if test == "listening" else test))
+        self.all()
+        self.record("languages", self.eight, against=[(verdicts.BASE, "e" * 64)])
+        self.assertIn("another untouched base (eeeeeeeeeeee)", self.not_ready((("8", VOICE, "languages"), "stale")))
+        for test, what, k in (("gate", "baseline", verdicts.FIRST), ("endings", "baseline", verdicts.FIRST), ("languages", "baseline", verdicts.FIRST), ("languages", "untouched base", verdicts.BASE)):
+            with self.subTest(test=test, silent=what):
+                self.all()
+                self.record(test, self.eight, against=[(k, None)])
+                self.assertIn(f"it does not say which {what} it was compared with", self.not_ready((("8", VOICE, test), "stale")))
+
+    def test_a_baseline_that_is_not_there_or_is_no_release(self):
+        self.all()
+        older = talker(self.tmp / "older/qwen-talker-older.gguf", word="an older build")
+        on = [*((f, VOICE, t) for f in "84" for t in ("gate", "languages", "listening")), ("8", VOICE, "endings")]
+        for path, what in (("", "so nobody can tell whether it changed: set BASELINE_GGUF"), (str(self.tmp / "nowhere"), "0 model files"),
+                           (str(older.parent), "which is not v0.0.1 as it was published"), (str(self.four.parent), f"names {self.four.name} itself")):
+            with self.subTest(path=path), mock.patch.dict(self.r.paths, {"baseline_gguf": path}):
+                said = self.not_ready(*((k, "stale") for k in on))
+                self.assertIn(what, said)
+                self.assertEqual(re.findall(r"^  \d+\. (?:.*?recipe\.py )?(Set \S+|\S+)", said, re.M), ["Set BASELINE_GGUF", "ready"])
+
+    def test_a_baseline_of_your_own_needs_its_hash_and_a_reason(self):
+        older = talker(self.tmp / "older/qwen-talker-older.gguf", word="an older build")
+        self.r.paths["baseline_gguf"], e = str(older.parent), self.r.cfg["eval"]
+        self.refused("[eval].own_baseline", recipe.arms, self.r)
+        for own, what in (({"sha256": "f" * 64, "reason": "We go on from it."}, "is not v0.0.1"), ({"sha256": recipe.sha256(older), "reason": "ok"}, "without a reason")):
+            e["own_baseline"] = own
+            self.refused(what, recipe.arms, self.r)
+        e["own_baseline"] = {"sha256": recipe.sha256(older), "reason": "We go on from it."}
+        self.assertEqual(recipe.arms(self.r)[-1][1], older.parent)
+        self.assertEqual(recipe.baseline(self.r)["what"], verdicts.OWN)
+        self.all()
+        self.not_ready(*((k, "stale") for k in [*((f, VOICE, t) for f in "84" for t in ("gate", "languages", "listening")), ("8", VOICE, "endings")]))
+        for f in (self.eight, self.four):
+            for t in ready.TESTS:
+                eight = recipe.sha256(self.eight) if f == self.four and t in ready.BY_EIGHT else None
+                self.record(t, f, eight=eight, against=[(verdicts.FIRST, None)] + ([] if eight and t == "endings" else [(verdicts.OWN, recipe.sha256(older))]))
+        said = self.quiet(recipe.stage_ready, self.r)
+        self.assertIn("The baseline: a baseline of your own, qwen-talker-older.gguf", said)
+        self.assertIn("Reason: We go on from it.", said)
+        self.assertIn("Say that on the model page", said)
+
+    def test_the_published_file_is_the_baseline_without_a_word(self):
+        self.all()
+        said = self.quiet(recipe.stage_ready, self.r)
+        self.assertIn(f"The baseline: v0.0.1, qwen-talker-first.gguf, {recipe.sha256(self.first)[:12]}\n", said)
+        self.assertIn("nothing here checks that it is untrained", said)
+
+    def test_clips_beside_another_baseline_are_not_there(self):
+        """The to-do list has to say render, or the gate would refuse the old clips for ever."""
+        self.all(but=("gate",))
+        p = lambda arm: self.r.work / "eval/short" / arm / "run.json"  # noqa: E731
+        for arm, f in ((VOICE, self.eight), (f"{VOICE}-q4_0", self.four), ("V1", self.first)):
+            p(arm).parent.mkdir(parents=True, exist_ok=True)
+            p(arm).write_text(json.dumps({"talker": f.name, "talker_sha256": recipe.sha256(f), "lines_sha256": "b" * 64}), encoding="utf-8")
+        open_ = [((f, VOICE, "gate"), "missing") for f in "84"]
+        self.assertNotIn("recipe.py render", self.not_ready(*open_))
+        self.assertEqual(recipe.not_itself(self.r, VOICE)[1]["talker"], self.first.name)
+        p("V1").write_text(json.dumps({"talker": "older.gguf", "talker_sha256": "e" * 64, "lines_sha256": "b" * 64}), encoding="utf-8")
+        self.assertIn("recipe.py render", self.not_ready(*open_))
+        self.refused("the baseline's clips are from older.gguf (eeeeeeeeeeee)", recipe.not_itself, self.r, VOICE)
+
+    # a 4-bit file that is published alone ---------------------------------------------------------------------------
+    def alone(self, result, *parts, **k):
+        """`ready` for the 4-bit file alone."""
+        said = self.ready_or([self.four], self.eight)
+        rows = self.rows()
+        self.assertEqual({t: rows["4", VOICE, t]["result"] for t in ready.TESTS if rows["4", VOICE, t]["result"] != "pass"}, result, said)
+        for p in parts:
+            self.assertIn(p, said)
+        self.assertEqual("NOT READY" in said, any(v != "set aside" for v in result.values()))
+        return said
+
+    def test_a_4_bit_file_alone_with_an_8_bit_file_that_passed(self):
+        self.all()
+        self.assertIn("READY: every file", self.alone({}))
+
+    def test_a_4_bit_file_alone_whose_8_bit_file_did_not_pass(self):
+        self.all()
+        for t in ready.BY_EIGHT:
+            other = {"endings": "languages", "languages": "endings"}[t]
+            self.record(other, self.eight)
+            self.record(t, self.eight, words={"english": "veto", "mandarin": "pass", "cantonese": "pass"})
+            said = self.alone({t: "rejected"}, f"its 8-bit file, {self.eight.name} ({recipe.sha256(self.eight)[:12]}), has to get through this test as well", "It is: rejected",
+                              "its 8-bit file: english: rejected, because", f"1. {t}, {self.eight.name}, the 8-bit file of {self.four.name}, with {VOICE}: the test refuses this file")
+            self.assertNotIn(f"recipe.py {t}", said)
+        self.record("languages", self.eight)
+        self.alone({}, "its 8-bit file: this test rejected this very file before")
+        self.material["endings"] = "d" * 64                     # both files' endings are of another text now
+        self.record("endings", self.four, eight=recipe.sha256(self.eight))
+        self.alone({"endings": "stale"}, f'recipe.py endings --files "{self.eight}"    for')
+
+    def test_a_4_bit_file_alone_whose_8_bit_file_nobody_tested(self):
+        self.all(self.four)
+        said = self.alone({"endings": "missing", "languages": "missing"}, f'recipe.py endings --files "{self.eight}"    for', f'recipe.py languages --files "{self.eight}"    for',
+                          f'recipe.py ready --files "{self.four}" --q8 "{self.eight}"    again')
+        self.assertNotIn("recipe.py gate", said, "the 8-bit file is not published, so only what the 4-bit one leans on is asked for")
+
+    def test_a_4_bit_file_alone_whose_8_bit_files_loss_is_set_aside(self):
+        self.all()
+        self.record("endings", self.eight, words={"lost endings": "veto", "failed clips": "pass"})
+        self.aside(test="endings", part="lost endings", reason="The page names this loss.")
+        self.alone({"endings": "set aside"}, f"lost endings (veto) of its 8-bit file, {self.eight.name}", "Reason: The page names this loss.", "1 that the owner of the release set aside")
+        self.aside(test="endings", part="*", files=[recipe.sha256(self.four)], reason="It is not published.")
+        self.alone({"endings": "set aside"})
+
+    # what kind of file it is ----------------------------------------------------------------------------------------
+    def test_the_file_after_q8_has_to_be_an_8_bit_one(self):
+        other = talker(self.tmp / "x/qwen-talker-other-q8_0.gguf", word="4-bit under an 8-bit name", types=(8, 2))
+        full = talker(self.tmp / "x/qwen-talker-other-f16.gguf", word="16-bit", types=(1,))
+        self.r.run = lambda *a: self.fail("nothing may start")
+        self.r.paths["fleurs"] = str(self.tmp)
+        for stage in (recipe.stage_ready, recipe.stage_endings, recipe.stage_languages):
+            for files, q8 in (([self.eight], self.four), ([self.four], other), ([self.four], full)):
+                with self.subTest(stage=stage.__name__, q8=q8.name):
+                    self.refused("is not an 8-bit file", stage, self.r, files, q8)
+        self.refused("no model file at", recipe.stage_ready, self.r, [self.four], self.tmp / "gone.gguf")
+
+    def test_an_8_bit_file_is_never_compared_with_an_8_bit_file(self):
+        copy_ = talker(self.tmp / "x/qwen-talker-copy-q8_0.gguf", word="another 8-bit file")
+        got = recipe.files_to_test(self.r, [self.eight, self.four], copy_)
+        self.assertEqual([x["made_from"] for x in got], [None, str(copy_)])
+
+    def test_the_untouched_base_may_not_be_a_build_or_the_baseline(self):
+        self.r.paths["fleurs"] = str(self.tmp)
+        ran = []
+        self.r.run = lambda stage, cmd: ran.append(Path(cmd[1]).name)
+        for f in (self.four, self.eight, self.first):
+            with self.subTest(f=f.name), mock.patch.dict(self.r.paths, {"base_voice_gguf": str(f)}):
+                self.refused(f"BASE_VOICE_GGUF names {f.name}", recipe.stage_languages, self.r)
+        self.assertNotIn("language_check.py", ran)
 
     def test_a_file_that_was_compared_with_itself(self):
         for test in ("gate", "endings", "languages", "listening"):
             with self.subTest(test=test):
                 self.all()
-                self.record(test, self.eight, against=[("v0.0.1", recipe.sha256(self.eight))])
+                self.record(test, self.eight, against=[(verdicts.FIRST, recipe.sha256(self.eight))])
                 said = self.not_ready((("8", VOICE, test), "not shown"))
                 self.assertIn("it was compared with itself: v0.0.1 was this very file. Set BASELINE_GGUF to v0.0.1", said)
 
@@ -403,6 +567,10 @@ class Table(Case):
         some = ready.decisions(recipe.Recipe(ROOT / "recipe.toml", False).cfg["set_aside"])
         self.assertTrue(all(d["reason"] for d in some))
         self.assertFalse(any(ready.meant(d, "gate", recipe.sha256(self.eight), VOICE) for d in some), "it says nothing about another build")
+        a7, = [d["reason"] for d in some if d["part"] == "A7_liveliness" and d["files"] == ["4eb27e5a3434d15ca818814b8e4f0f1941716654afb8543866732b62f9227041"]]
+        page = (ROOT / "docs/release-gate.md").read_text(encoding="utf-8")
+        db, = re.findall(r"The released v0\.0\.5, a later training of the same recipe, reads (\S+) dB narrower", page)
+        self.assertIn(f"The loudness range is {db} dB narrower", a7, "the released file's own number, not that of the build before it")
 
 
 # ----------------------------------------------------------------------------------------------------------- the pages

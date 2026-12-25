@@ -38,7 +38,7 @@ replay_set = "${REPLAY_SET}"               # trainer rows in other languages (on
 voice_source = "${VOICE_SOURCE}"           # a merged checkpoint carrying the chosen voice rows (bake)
 v005_adapter = "${V005_ADAPTER}"           # the published v0.0.5 adapter, downloaded (row-start)
 row_start = "${ROW_START}"                 # empty: row-start puts v0.0.5 together from its adapter; or a merged v0.0.5
-baseline_gguf = "${BASELINE_GGUF}"         # v0.0.1 as a GGUF directory (the baseline every test compares against)
+baseline_gguf = "${BASELINE_GGUF}"         # v0.0.1 as published: the folder of its GGUF file (the baseline of the tests)
 eval_lines = "${EVAL_LINES}"               # held-out short lines, JSONL {"digest", "text"} (render, card, gate)
 eval_prose = "${EVAL_PROSE}"               # long prose: <id>.txt (title, blank line, paragraphs) + about.json (pages)
 fleurs = "${FLEURS_ROOT}"                  # google/fleurs, downloaded: people reading aloud in many languages (languages)
@@ -219,6 +219,9 @@ voices = ["hk_voice_343"]                  # v0.0.5 ships 343 only (2026-10-24):
                                            # runaways and long pauses, with a 2.4 dB flatter range
 baseline_name = "V1"
 baseline_speaker = "hk_cantonese_speaker"  # v0.0.1's baked voice
+own_baseline = { sha256 = "", reason = "" }   # BASELINE_GGUF has to name v0.0.1 as it was published, known by its sha256, and every
+                                           # other file is refused. To compare with a file of your own, write its whole sha256
+                                           # here and why, and its voice in baseline_speaker. `ready` prints the reason
 draws = 2                                  # 200 lines x 2 draws = 400 clips per voice, as in the lab
 expect_lines = 200
 chunk_hi = 45                              # long-prose chunk ceiling: 70 skipped whole clauses, 45 and 26 did not; over
@@ -241,12 +244,13 @@ skip_alpha = 0.05
 pause_s = 1.0                              # A9: an internal pause this long is a stall (2026-10-24)
 pause_alpha = 0.05
 # THE OWNER SET A7 ASIDE FOR THIS RELEASE (2026-10-22): H1's loudness range read -0.83 dB against v0.0.1, which A7
-# vetoes. The owner's reading: the change of room acoustics between the two likely confounds it. The lab tested
-# that the same day and found the opposite direction: a planted room NARROWS this measure (-5.0 dB median on 120 of
-# H1's lines), so room acoustics in v0.0.1's renders would lower its range, not raise it. The waiver is the owner's
-# judgement, not a measured confound. A7 is still measured and a firing is reported as waived_vetoes; the model card
-# must state the measured flatness. Remove the entry to restore the veto. The reason itself is in [[set_aside]], for v0.0.5's file
-# alone: `recipe.py ready` refuses another build until its owner has decided about A7 again.
+# vetoes. The released v0.0.5, a later training of the same recipe, reads 1.4 dB narrower. The owner's reading: the
+# change of room acoustics between the two likely confounds it. The lab tested that the same day and found the opposite
+# direction: a planted room NARROWS this measure (-5.0 dB median on 120 of H1's lines), so room acoustics in v0.0.1's
+# renders would lower its range, not raise it. The waiver is the owner's judgement, not a measured confound. A7 is
+# still measured and a firing is reported as waived_vetoes; the model card must state the measured flatness. Remove the
+# entry to restore the veto. The reason itself is in [[set_aside]], for v0.0.5's file alone: `recipe.py ready` refuses
+# another build until its owner has decided about A7 again.
 waived = ["A7_liveliness"]
 
 # ---------------------------------------------------------------------------------------------------- 7d. every language
@@ -345,7 +349,7 @@ test = "gate"
 part = "A7_liveliness"
 voice = "hk_voice_343"
 files = ["4eb27e5a3434d15ca818814b8e4f0f1941716654afb8543866732b62f9227041"]   # v0.0.5's 8-bit file
-reason = "The loudness range is 0.83 dB narrower than v0.0.1's. The owner takes a change of room acoustics for the likely cause. A test with a planted room did not support that."
+reason = "The loudness range is 1.4 dB narrower than v0.0.1's. The owner takes a change of room acoustics for the likely cause. A test with a planted room did not support that."
 
 # ---------------------------------------------------------------------------------------------------- scoring
 [score]

@@ -646,11 +646,30 @@ def arms(r: Recipe) -> list[tuple[str, Path, str]]:
             if not c["talker"].is_file():
                 raise SystemExit(f"no model file at {c['talker']}: run `recipe.py {'row-convert' if 'candidates' in r.prof else 'convert'}` again")
             one_talker(r, c["folder"])
-        first = one_talker(r, r.path("baseline_gguf"))
-        for c in mine:                                  # before hours of rendering. Two files of one size are rare, so hashing is too
-            if c["talker"].stat().st_size == first.stat().st_size and sha256(c["talker"]) == sha256(first):
-                raise SystemExit(f"BASELINE_GGUF names {c['talker'].name} itself ({first}), and a file is never worse than itself. Set it to v0.0.1")
+        baseline(r, [c["talker"] for c in mine])        # before hours of rendering
     return [(c["arm"], c["folder"], c["voice"]) for c in mine] + [(e["baseline_name"], r.path("baseline_gguf"), e["baseline_speaker"])]
+
+
+def baseline(r: Recipe, files: list[Path | str] = ()) -> dict:
+    """The file that BASELINE_GGUF names, known by its hash: v0.0.1 as it was published, or the one that [eval].own_baseline names
+    with a reason. Any other is refused, and so is one of the `files` that are to be compared with it."""
+    p, v = one_talker(r, r.path("baseline_gguf")), verdicts()
+    if r.dry:
+        return {"talker": p, "what": v.FIRST}
+    now = sha256(p)
+    for f in map(Path, files):                          # two files of one size are rare, so hashing is too
+        if f.stat().st_size == p.stat().st_size and sha256(f) == now:
+            raise SystemExit(f"BASELINE_GGUF names {f.name} itself ({p}), and a file is never worse than itself. Set it to v0.0.1")
+    got = {"talker": p, "name": p.name, "sha256": now, "what": v.baseline_name(now)}
+    if got["what"] == v.FIRST:
+        return got
+    own = r.cfg["eval"].get("own_baseline") or {}
+    if own.get("sha256") != now:
+        raise SystemExit(f"BASELINE_GGUF names {p}, which is not v0.0.1 as it was published: its sha256 begins with {now[:12]}, and v0.0.1's with "
+                         f"{v.FIRST_SHA256[:12]}. Download v0.0.1 (docs/commands.md). To compare with a file of your own, name it in [eval].own_baseline of recipe.toml")
+    if not (why := module("ready").reason_of(own.get("reason"))):
+        raise SystemExit(f"[eval].own_baseline names {p.name} without a reason, so it counts for nothing. Write why you do not compare with v0.0.1")
+    return {**got, "reason": why}
 
 
 def prose_there(r: Recipe, folder: Path) -> bool:
@@ -778,11 +797,15 @@ def short_run(r: Recipe, arm: str) -> dict:
 
 
 def not_itself(r: Recipe, arm: str) -> tuple[dict, dict]:
-    """Which files made an arm's clips and the baseline's. One file for both is refused: nothing is worse than itself."""
+    """Which files made an arm's clips and the baseline's. One file for both is refused: nothing is worse than itself. So are baseline
+    clips of another file than BASELINE_GGUF names now."""
     mine, first = short_run(r, arm), short_run(r, r.cfg["eval"]["baseline_name"])
     if mine["talker_sha256"] == first["talker_sha256"]:
         raise SystemExit(f"the clips of {arm} and of the baseline are from one file ({mine['talker']}), and a file is never worse than itself. "
                          "Set BASELINE_GGUF to v0.0.1, move the baseline's folder in RECIPE_WORK/eval/short away and run `recipe.py render` again")
+    if first["talker_sha256"] != (now := baseline(r))["sha256"]:
+        raise SystemExit(f"the baseline's clips are from {first['talker']} ({first['talker_sha256'][:12]}), and BASELINE_GGUF names {now['name']} ({now['sha256'][:12]}). "
+                         "Move the eval folder in RECIPE_WORK away and run `recipe.py render` again")
     return mine, first
 
 
@@ -791,12 +814,13 @@ def record_gate(r: Recipe, voice: str, dest: Path, arm: str | None = None) -> No
     e, res = r.cfg["eval"], json.loads(dest.read_text(encoding="utf-8"))
     mine, first = not_itself(r, arm or voice)
     v = verdicts()
-    parts = {k: {"word": v.VETO if t["vetoed"] else v.PASS, "why": "worse than v0.0.1 by the test's rule" if t["vetoed"] else "it did not veto",
+    what = v.baseline_name(first["talker_sha256"])
+    parts = {k: {"word": v.VETO if t["vetoed"] else v.PASS, "why": f"worse than {what} by the test's rule" if t["vetoed"] else "it did not veto",
                  "numbers": t} for k, t in res["tests"].items() if "vetoed" in t}
     v.write(r.work / "records", test="gate", file={"name": mine["talker"], "sha256": mine["talker_sha256"]}, voice=voice, parts=parts,
             set_aside={k: reasons(r, "gate", mine["talker_sha256"], voice).get(k) for k in r.cfg["gate"].get("waived", []) if k in parts}, languages=["cantonese"],
             not_tested=["A2, the length bars", "Part B, long prose", "any language but Cantonese"],
-            against=[{"what": "v0.0.1", "name": first["talker"], "sha256": first["talker_sha256"], "voice": e["baseline_speaker"]}],
+            against=[{"what": what, "name": first["talker"], "sha256": first["talker_sha256"], "voice": e["baseline_speaker"]}],
             material={"what": "the held-out short lines", "sha256": mine["lines_sha256"]}, rule=rule_of(r, "gate"), report=str(dest),
             recipe_commit=code_commit())
 
@@ -863,10 +887,37 @@ def files_to_test(r: Recipe, files: list[Path] | None, q8: Path | None) -> list[
     tests = made_files(r)
     if files:
         voices = tests[0]["voices"]
-        tests = [{"file": f.name, "talker": str(f), "made_from": str(q8) if q8 and f.resolve() != q8.resolve() else None, "voices": voices} for f in files]
+        tests = [{"file": f.name, "talker": str(f), "made_from": None, "voices": voices, "named": True} for f in files]
     if gone := [t["talker"] for t in tests if not r.dry and not Path(t["talker"]).is_file()]:
         raise SystemExit(f"no model file at {', '.join(gone)}: run the stage that converts it, or name your files with --files")
+    if files and q8:
+        if not r.dry and not q8.is_file():
+            raise SystemExit(f"no model file at {q8}, which --q8 names")
+        for t in tests:                     # only a file under 8 bits was made from another one. An 8-bit file is compared with the baseline
+            if Path(t["talker"]).resolve() != q8.resolve() if r.dry else under_8_bits(Path(t["talker"])):
+                t["made_from"] = str(q8)
+    for p in dict.fromkeys(str(x) for x in (*(t["made_from"] for t in tests), files and q8) if x and not r.dry):
+        if under_8_bits(Path(p)) or 8 not in tensor_types(Path(p)):
+            raise SystemExit(f"{p} is not an 8-bit file, and the smaller ones have to be compared with the one that they were made from. Name the 8-bit file with --q8")
     return tests
+
+
+def tensor_types(p: Path) -> set[int]:
+    """The ggml types of a model file's tensors: what kind of file it is, whatever its name says."""
+    gb = module("gguf_backend")
+    try:
+        return gb._gguf_values(p, {gb.TENSOR_TYPES})[gb.TENSOR_TYPES]
+    except (OSError, ValueError) as e:
+        raise SystemExit(f"{p} cannot be read as a model file: {e}") from None
+
+
+def under_8_bits(p: Path) -> bool:
+    return bool(tensor_types(p) & module("gguf_backend").UNDER_8_BITS)
+
+
+def compared_files(r: Recipe, tests: list[dict]) -> list[str]:
+    """The files under test and the 8-bit files that they are compared with: neither the baseline nor the base may be one of them."""
+    return list(dict.fromkeys(x for t in tests for x in (t["talker"], t["made_from"]) if x)) if not r.dry else []
 
 
 def one_talker(r: Recipe, p: Path) -> Path:
@@ -906,12 +957,16 @@ def stage_languages(r: Recipe, files: list[Path] | None = None, q8: Path | None 
                          "your own (docs/commands.md)")
     r.run("languages", [r.py, SRC / "language_lines.py", *(["--own", own] if own else ["--fleurs", r.path("fleurs")]), "--settings",
                         json.dumps({**s["sentences"], "lines": s["rule"]["lines"]}), "--out", work])
-    base = base_with_voice(r, voices, work)
     first = None
-    if r.dry or r.paths.get("baseline_gguf"):
-        first = {"talker": str(one_talker(r, r.path("baseline_gguf"))), "voice": r.cfg["eval"]["baseline_speaker"]}
+    if r.dry or r.paths.get("baseline_gguf"):           # before anything is made
+        first = {"talker": str(baseline(r, compared_files(r, tests))["talker"]), "voice": r.cfg["eval"]["baseline_speaker"]}
     else:
         print("NOTE BASELINE_GGUF is not set. The base does not speak Cantonese, so Cantonese needs v0.0.1 to compare with: it will be not shown")
+    base = base_with_voice(r, voices, work)
+    if not r.dry:
+        built = {sha256(Path(x)): Path(x).name for x in (*compared_files(r, tests), *([first["talker"]] if first else []))}
+        if (n := built.get(sha256(base))) is not None:
+            raise SystemExit(f"BASE_VOICE_GGUF names {n} ({base}), a trained model. It has to be the untouched base with your voice. Leave it empty, and this stage makes it")
     r.run("languages", [r.py, SRC / "language_check.py", "--tests",
                         json.dumps([{**{k: t[k] for k in ("file", "talker", "made_from")}, "voice": x} for t in tests for x in t["voices"]]),
                         "--base", json.dumps({x: str(base) for x in voices}), *(["--first-release", json.dumps(first)] if first else []),
@@ -945,7 +1000,7 @@ def stage_endings(r: Recipe, files: list[Path] | None = None, q8: Path | None = 
     en.check_rule(s["rule"])                            # numbers that let a planted loss through are refused before the card is used
     tests, first = files_to_test(r, files, q8), None
     if r.dry or r.paths.get("baseline_gguf"):
-        first = {"talker": str(one_talker(r, r.path("baseline_gguf"))), "voice": r.cfg["eval"]["baseline_speaker"]}
+        first = {"talker": str(baseline(r, compared_files(r, tests))["talker"]), "voice": r.cfg["eval"]["baseline_speaker"]}
     else:
         print("NOTE BASELINE_GGUF is not set. An 8-bit file needs v0.0.1 to compare with: its lost endings will be not shown")
     r.run("endings", [r.py, SRC / "endings.py", "--tests",
@@ -993,10 +1048,10 @@ def stage_pages(r: Recipe) -> None:
         r.run("pages", cmd + (["--two-recognisers"] if p["two_recognisers"] else []))
     texts = r.path("eval_prose")
     stories = p["stories"] or (sorted(x.stem for x in texts.glob("*.txt")) if texts.is_dir() else ["<every .txt in eval_prose>"])
-    mine, made = [c["arm"] for c in candidates(r)], []
+    mine, made, first = [c["arm"] for c in candidates(r)], [], baseline(r)
     for n in range(1, (len(mine) + 1) // 2 + 1):
         some = mine[2 * n - 2:2 * n]
-        slots = [f"{x}={a}:{a}" for x, a in zip("AB", some)] + [f"{'ABC'[len(some)]}={e['baseline_name']}:v0.0.1"]
+        slots = [f"{x}={a}:{a}" for x, a in zip("AB", some)] + [f"{'ABC'[len(some)]}={e['baseline_name']}:{first['what']}"]
         cmd = [r.py, SRC / "build_story_page.py", "--renders", final, "--texts", texts, "--stories", ",".join(stories),
                "--bm", p["bm"], "--page", f"recipe-p{n}", "--out", page_dir(r, n), "--by-paragraph",
                "--max-chars", p["max_chars"], *[x for s in slots for x in ("--slot", s)]]
@@ -1031,6 +1086,24 @@ def stage_listened(r: Recipe, code: str | None, accept: list[str], reject: list[
 
 
 # ---------------------------------------------------------------------------------------------------- 9. ready
+def there_now(r: Recipe, files: list[str] = ()) -> dict:
+    """The two models that builds are compared with, as they are now: {"baseline", "base": {"name", "sha256"}}, and for one that is not
+    there or that is refused, sha256 None with why ("unread") and the setting that names it ("set"). files: those that may not be the baseline."""
+    def base() -> dict:
+        note = r.work / "languages" / "base-voice.json"
+        p = (one_talker(r, r.path("base_voice_gguf")) if r.paths.get("base_voice_gguf") else one_talker(r, row_gguf(r, "base-voice")) if "candidates" in r.prof
+             else Path(json.loads(note.read_text(encoding="utf-8"))["talker"]))
+        return {"name": p.name, "sha256": sha256(p), "given": bool(r.paths.get("base_voice_gguf"))}
+    out = {}
+    for k, get, name, what in (("baseline", lambda: baseline(r, files), "BASELINE_GGUF", "the baseline is not there"),
+                               ("base", base, "BASE_VOICE_GGUF", "the untouched base with your voice is not there")):
+        try:
+            out[k] = get()
+        except (SystemExit, OSError, ValueError, KeyError) as e:
+            out[k] = {"sha256": None, "set": name, "unread": str(e) if r.paths.get(name.lower()) else f"{what}, so nobody can tell whether it changed: set {name}"}
+    return out
+
+
 def stage_ready(r: Recipe, files: list[Path] | None = None, q8: Path | None = None) -> None:
     """May this build be published? One table of every file, voice and test, and what is left to do, in order."""
     rd, v, gb, lc = module("ready"), verdicts(), module("gguf_backend"), module("language_check")
@@ -1040,32 +1113,49 @@ def stage_ready(r: Recipe, files: list[Path] | None = None, q8: Path | None = No
         print("would read " + ", ".join(t["talker"] for t in tests) + f" and the records in {r.work / 'records' / 'tests'}, and stop with an error "
               "unless every file, voice and test passes or is set aside with a reason")
         return
-    key, out = "qwen3-tts.codec.speaker_names", []
-    sums = {t["talker"]: sha256(Path(t["talker"])) for t in tests}
-    for t in tests:
+    key, sums = "qwen3-tts.codec.speaker_names", {x: sha256(Path(x)) for x in compared_files(r, tests)}
+
+    def entry(t: dict) -> dict:
         p = Path(t["talker"])
         names = rd.language_names(gb, p)
         ask, left = lc.asked(names, r.cfg["languages"]["meant"])
         voices = gb._gguf_values(p, {key}).get(key, []) or t["voices"]
-        if not t["made_from"] and gb._gguf_values(p, {gb.TENSOR_TYPES})[gb.TENSOR_TYPES] & gb.UNDER_8_BITS:
+        if not t["made_from"] and under_8_bits(p):
             raise SystemExit(f"{p.name} is a smaller file, made from an 8-bit one, and it has to be tested against that. Name the 8-bit file with --q8")
-        eight = sums.get(t["made_from"]) or (sha256(Path(t["made_from"])) if t["made_from"] else None)
-        out.append({"file": t["file"], "name": p.name, "sha256": sums[t["talker"]], "voices": sorted(voices, key=lambda x: (x not in t["voices"], x)),
-                    "judged": t["voices"], "eight": eight, "languages": sorted({*ask, *left})})
-    now = {x: {"rule": rule_of(r, x)["sha256"], "material": (material_of(r, x) or {}).get("sha256"), "unread": UNREAD[x][0], "set": UNREAD[x][1]}
-           for x in rd.TESTS}
+        return {"file": t["file"], "name": p.name, "sha256": sums[t["talker"]], "voices": sorted(voices, key=lambda x: (x not in t["voices"], x)),
+                "judged": t["voices"], "eight": sums.get(t["made_from"]), "languages": sorted({*ask, *left}), "named": t.get("named", False)}
+
+    out, here = [], {sums[t["talker"]] for t in tests}
+    for t in tests:
+        out.append(entry(t))
+        if t["made_from"] and out[-1]["eight"] not in here:       # published alone: its 8-bit file still has to get through
+            out[-1]["parent"] = entry({**t, "file": "its 8-bit file", "talker": t["made_from"], "made_from": None})
+    other = there_now(r, compared_files(r, tests))
+    now = {**other, **{x: {"rule": rule_of(r, x)["sha256"], "material": (material_of(r, x) or {}).get("sha256"), "unread": UNREAD[x][0], "set": UNREAD[x][1]}
+           for x in rd.TESTS}}
     rows = rd.table(out, v.read_all(r.work / "records"), now, decided)
     short = {c["arm"]: r.work / "eval" / "short" / c["arm"] / "run.json" for c in candidates(r)}
-    rendered = {json.loads(p.read_text(encoding="utf-8")).get("talker_sha256") for p in short.values() if p.is_file()}
+    first_clips = r.work / "eval" / "short" / r.cfg["eval"]["baseline_name"] / "run.json"
+    made_by = lambda p: json.loads(p.read_text(encoding="utf-8")).get("talker_sha256") if p.is_file() else None  # noqa: E731
+    # Clips and pages beside another baseline are not there: they would be judged against the wrong file.
+    fits = lambda first: first is None or other["baseline"]["sha256"] in (None, first)  # noqa: E731
+    rendered = {made_by(p) for p in short.values()} - {None} if fits(made_by(first_clips)) else set()
     keys = [json.loads(p.read_text(encoding="utf-8")) for p in sorted((r.work / "pages").glob("*/key.json"))]
-    paged = {x["sha256"] for k in keys for x in k.get("files", {}).values()}
+    paged = {x["sha256"] for k in keys for x in k.get("files", {}).values() if fits(k["files"].get(r.cfg["eval"]["baseline_name"], {}).get("sha256"))}
     named = " ".join(f'"{f}"' for f in files or [])
     say = f"python recipe.py {{}}" + (f" --profile {r.profile}" if r.profile else "") + (f' --config "{r.config_path}"' if r.config_path != ROOT / "recipe.toml" else "")
     of = (f" --files {named}" if named else "") + (f' --q8 "{q8}"' if q8 else "")
     print(rd.show(rows))
+    first, base = other["baseline"], other["base"]
+    print("The baseline: " + (f"{first['what']}, {first['name']}, {first['sha256'][:12]}" + (f". Reason: {first['reason']}" if "reason" in first else "")
+                              if first["sha256"] else f"NOT KNOWN. {first['unread']}"))
+    if base["sha256"]:
+        print(f"The untouched base with your voice: {base['name']}, {base['sha256'][:12]}" + (
+            ". BASE_VOICE_GGUF names it, and nothing here checks that it is untrained" if base["given"] else ""))
     if files and {t["talker"] for t in tests} - {str(c["talker"]) for c in candidates(r)}:
         print("NOTE render, gate and pages judge the files that this build made. For other files, only languages and endings take --files")
-    todo = rd.to_do(rows, rendered, paged, lambda x: say.format(x) + (of if x in ("languages", "endings") else ""))
+    eights = " ".join(dict.fromkeys(f'"{t["made_from"]}"' for t in tests if t["made_from"]))
+    todo = rd.to_do(rows, rendered, paged, lambda x, parents=False: say.format(x) + (f" --files {eights}" if parents else of if x in ("languages", "endings", "ready") else ""))
     r.record_quiet("ready", {"ready": not todo, "rows": rows, "to_do": todo})
     if todo:
         print("\nTO DO, in this order:")
@@ -1073,7 +1163,8 @@ def stage_ready(r: Recipe, files: list[Path] | None = None, q8: Path | None = No
         raise SystemExit(f"NOT READY: {sum(x['open'] for x in rows)} of {len(rows)} tests are missing, stale, not shown or rejected. Do not publish")
     aside = [x for x in rows if x["aside"]]
     print("\nREADY: every file, voice and test above has passed on the file that is there now" + (
-        f", but for {len(aside)} that the owner of the release set aside. Say so on the model page." if aside else "."))
+        f", but for {len(aside)} that the owner of the release set aside. Say so on the model page." if aside else ".") + (
+        " The baseline was one of your own, not v0.0.1. Say that on the model page too." if "reason" in first else ""))
 
 
 # ---------------------------------------------------------------------------------------------------- score
