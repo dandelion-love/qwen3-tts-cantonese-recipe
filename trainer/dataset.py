@@ -31,7 +31,10 @@ AudioLike = Union[
 MaybeList = Union[Any, List[Any]]
 
 class TTSDataset(Dataset):
-    def __init__(self, data_list, processor, config:Qwen3TTSConfig, lag_num = -1):
+    def __init__(self, data_list, processor, config:Qwen3TTSConfig, lag_num = -1, languages = None):
+        """`languages` is a languages.Languages: each row's `language` then picks its prompt prefix, and a batch also
+        carries `speaker_pos` and `language`. None ignores the field and writes the no-language prefix on every row."""
+        self.languages = languages
         self.data_list = data_list
         self.processor = processor
         self.lag_num = lag_num
@@ -137,17 +140,30 @@ class TTSDataset(Dataset):
 
         ref_mel = self.extract_mels(audio=wav, sr=sr)
 
-        return {
+        out = {
             "text_ids": text_ids[:,:-5],    # 1 , t
             "audio_codes":audio_codes,      # t, 16
             "ref_mel":ref_mel
         }
+        if self.languages is not None:
+            out["language_id"] = self.languages.id_of(language)
+        return out
+
+    def _prefix(self, language_id):
+        """The codec ids after the three role tokens, as the renderer sends them (qwen_tts's generate). The speaker
+        embedding's slot is always the one before last; 0 stands in for it."""
+        c = self.config.talker_config
+        if language_id is None:
+            return [c.codec_nothink_id, c.codec_think_bos_id, c.codec_think_eos_id, 0, c.codec_pad_id]
+        return [c.codec_think_id, c.codec_think_bos_id, language_id, c.codec_think_eos_id, 0, c.codec_pad_id]
         
     def collate_fn(self, batch):
         assert self.lag_num == -1
 
-        item_length = [b['text_ids'].shape[1] + b['audio_codes'].shape[0] for b in batch]
-        max_length = max(item_length) + 8
+        # Everything after the prefix starts at `p`: 8 with no language, 9 with one.
+        prefixes = [self._prefix(b.get('language_id')) for b in batch]
+        max_length = max(3 + len(x) + b['text_ids'].shape[1] + b['audio_codes'].shape[0]
+                         for x, b in zip(prefixes, batch))
         b,t = len(batch),max_length
 
         input_ids   = torch.zeros((b,t,2),dtype=torch.long)
@@ -167,41 +183,34 @@ class TTSDataset(Dataset):
             codec_ids_len = audio_codec_0.shape[0]
             
             # text channel
+            p = 3 + len(prefixes[i])
             input_ids[i,  :3, 0] = text_ids[0,:3]
-            input_ids[i, 3:7, 0] = self.config.tts_pad_token_id
-            input_ids[i,   7, 0] = self.config.tts_bos_token_id
-            input_ids[i, 8:8+text_ids_len-3, 0] = text_ids[0,3:]
-            input_ids[i,   8+text_ids_len-3, 0] = self.config.tts_eos_token_id
-            input_ids[i, 8+text_ids_len-2:8+text_ids_len+codec_ids_len , 0] = self.config.tts_pad_token_id
-            text_embedding_mask[i,  :8+text_ids_len+codec_ids_len] = True
+            input_ids[i, 3:p-1, 0] = self.config.tts_pad_token_id
+            input_ids[i,   p-1, 0] = self.config.tts_bos_token_id
+            input_ids[i, p:p+text_ids_len-3, 0] = text_ids[0,3:]
+            input_ids[i,   p+text_ids_len-3, 0] = self.config.tts_eos_token_id
+            input_ids[i, p+text_ids_len-2:p+text_ids_len+codec_ids_len , 0] = self.config.tts_pad_token_id
+            text_embedding_mask[i,  :p+text_ids_len+codec_ids_len] = True
 
             # codec channel
             # input_ids[i,   :3, 1] = 0
-            input_ids[i,    3:8 ,1] = torch.tensor(
-                                        [
-                                            self.config.talker_config.codec_nothink_id,
-                                            self.config.talker_config.codec_think_bos_id,
-                                            self.config.talker_config.codec_think_eos_id,
-                                            0,     # for speaker embedding
-                                            self.config.talker_config.codec_pad_id       
-                                        ]
-                                    )
-            input_ids[i,    8:8+text_ids_len-3  ,1] = self.config.talker_config.codec_pad_id
-            input_ids[i,    8+text_ids_len-3    ,1] = self.config.talker_config.codec_pad_id
-            input_ids[i,    8+text_ids_len-2    ,1] = self.config.talker_config.codec_bos_id
-            input_ids[i,    8+text_ids_len-1:8+text_ids_len-1+codec_ids_len,    1] = audio_codec_0
-            input_ids[i,    8+text_ids_len-1+codec_ids_len,    1] = self.config.talker_config.codec_eos_token_id
+            input_ids[i,    3:p ,1] = torch.tensor(prefixes[i])
+            input_ids[i,    p:p+text_ids_len-3  ,1] = self.config.talker_config.codec_pad_id
+            input_ids[i,    p+text_ids_len-3    ,1] = self.config.talker_config.codec_pad_id
+            input_ids[i,    p+text_ids_len-2    ,1] = self.config.talker_config.codec_bos_id
+            input_ids[i,    p+text_ids_len-1:p+text_ids_len-1+codec_ids_len,    1] = audio_codec_0
+            input_ids[i,    p+text_ids_len-1+codec_ids_len,    1] = self.config.talker_config.codec_eos_token_id
 
-            codec_0_labels[i,    8+text_ids_len-1:8+text_ids_len-1+codec_ids_len] = audio_codec_0
-            codec_0_labels[i,    8+text_ids_len-1+codec_ids_len] = self.config.talker_config.codec_eos_token_id
+            codec_0_labels[i,    p+text_ids_len-1:p+text_ids_len-1+codec_ids_len] = audio_codec_0
+            codec_0_labels[i,    p+text_ids_len-1+codec_ids_len] = self.config.talker_config.codec_eos_token_id
 
-            codec_ids[i, 8+text_ids_len-1:8+text_ids_len-1+codec_ids_len,:] = audio_codecs
+            codec_ids[i, p+text_ids_len-1:p+text_ids_len-1+codec_ids_len,:] = audio_codecs
 
-            codec_embedding_mask[i, 3:8+text_ids_len+codec_ids_len] = True
-            codec_embedding_mask[i, 6] = False       # for speaker embedding
+            codec_embedding_mask[i, 3:p+text_ids_len+codec_ids_len] = True
+            codec_embedding_mask[i, p-2] = False       # for speaker embedding
 
-            codec_mask[i,   8+text_ids_len-1:8+text_ids_len-1+codec_ids_len] = True
-            attention_mask[i, :8+text_ids_len+codec_ids_len] = True
+            codec_mask[i,   p+text_ids_len-1:p+text_ids_len-1+codec_ids_len] = True
+            attention_mask[i, :p+text_ids_len+codec_ids_len] = True
         
         # Collect reference mel spectrograms and pad them to a common length
         # Each ref_mel may be shaped (1, T, mel_dim) or (T, mel_dim)
@@ -225,7 +234,7 @@ class TTSDataset(Dataset):
             L = r.size(0)
             ref_mels[i, :L, :] = r
 
-        return {
+        out = {
             'input_ids':input_ids,
             'ref_mels':ref_mels,
             'attention_mask':attention_mask,
@@ -235,3 +244,7 @@ class TTSDataset(Dataset):
             'codec_ids': codec_ids,
             'codec_mask':codec_mask
         }
+        if self.languages is not None:
+            out['speaker_pos'] = torch.tensor([len(x) + 1 for x in prefixes], dtype=torch.long)
+            out['language'] = torch.tensor([self.languages.group_of(b['language_id']) for b in batch], dtype=torch.long)
+        return out

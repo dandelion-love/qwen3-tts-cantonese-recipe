@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="200" viewBox="0 0 800 200" role="img" aria-label="Three cards: use the voice, rebuild v0.0.5, or build your own voice">
+  <title>Three ways in</title>
+  <g font-family="sans-serif">
+    <rect x="10" y="10" width="250" height="180" rx="10" fill="#f6f8fa" stroke="#d0d7de"/>
+    <text x="30" y="48" font-size="16" font-weight="600" fill="#24292f">Use the voice</text>
+    <text x="30" y="76" font-size="13" fill="#57606a">Take the GGUF or the adapter.</text>
+    <text x="30" y="96" font-size="13" fill="#57606a">No building. The speaker is</text>
+    <text x="30" y="116" font-size="13" fill="#57606a">hk_voice_343.</text>
+    <text x="30" y="158" font-size="13" font-weight="600" fill="#0969da">Hugging Face, both cards</text>
+    <rect x="275" y="10" width="250" height="180" rx="10" fill="#f6f8fa" stroke="#d0d7de"/>
+    <text x="295" y="48" font-size="16" font-weight="600" fill="#24292f">Rebuild v0.0.5</text>
+    <text x="295" y="76" font-size="13" fill="#57606a">Check out tag v0.0.5 and run</text>
+    <text x="295" y="96" font-size="13" fill="#57606a">the stages. Seeded training</text>
+    <text x="295" y="116" font-size="13" fill="#57606a">is bit-exact.</text>
+    <text x="295" y="158" font-size="13" font-weight="600" fill="#0969da">About 8 hours, 12 GB card</text>
+    <rect x="540" y="10" width="250" height="180" rx="10" fill="#f6f8fa" stroke="#d0d7de"/>
+    <text x="560" y="48" font-size="16" font-weight="600" fill="#24292f">Build your own voice</text>
+    <text x="560" y="76" font-size="13" fill="#57606a">The 0.6B base, including full</text>
+    <text x="560" y="96" font-size="13" fill="#57606a">fine-tuning on a 12 GB card.</text>
+    <text x="560" y="158" font-size="13" font-weight="600" fill="#0969da">Your data, your voice</text>
+  </g>
+</svg>

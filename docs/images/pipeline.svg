@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="260" viewBox="0 0 800 260" role="img" aria-label="Eight stages in order: data, cleanup, sets, training, voices, conversion, measures, listening">
+  <title>The recipe pipeline: eight stages</title>
+  <defs>
+    <marker id="arrow-right" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#57606a"/>
+    </marker>
+    <marker id="arrow-left" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M10,0 L0,5 L10,10 z" fill="#57606a"/>
+    </marker>
+    <marker id="arrow-down" viewBox="0 0 10 10" refX="5" refY="9" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0,0 L10,0 L5,10 z" fill="#57606a"/>
+    </marker>
+  </defs>
+  <g font-family="sans-serif">
+    <g>
+      <rect x="30" y="30" width="170" height="70" rx="8" fill="#f6f8fa" stroke="#d0d7de"/>
+      <text x="115" y="60" text-anchor="middle" font-size="14" font-weight="600" fill="#24292f">1 Data</text>
+      <text x="115" y="82" text-anchor="middle" font-size="12" fill="#57606a">Common Voice + one donor</text>
+      <rect x="220" y="30" width="170" height="70" rx="8" fill="#f6f8fa" stroke="#d0d7de"/>
+      <text x="305" y="60" text-anchor="middle" font-size="14" font-weight="600" fill="#24292f">2 Cleanup</text>
+      <text x="305" y="82" text-anchor="middle" font-size="12" fill="#57606a">Sidon, dynamics, trim</text>
+      <rect x="410" y="30" width="170" height="70" rx="8" fill="#f6f8fa" stroke="#d0d7de"/>
+      <text x="495" y="60" text-anchor="middle" font-size="14" font-weight="600" fill="#24292f">3 Sets</text>
+      <text x="495" y="82" text-anchor="middle" font-size="12" fill="#57606a">language + speaker</text>
+      <rect x="600" y="30" width="170" height="70" rx="8" fill="#f6f8fa" stroke="#d0d7de"/>
+      <text x="685" y="60" text-anchor="middle" font-size="14" font-weight="600" fill="#24292f">4 Training</text>
+      <text x="685" y="82" text-anchor="middle" font-size="12" fill="#57606a">LoRA, two phases</text>
+    </g>
+    <g stroke="#57606a" stroke-width="1.5">
+      <line x1="202" y1="65" x2="216" y2="65" marker-end="url(#arrow-right)"/>
+      <line x1="392" y1="65" x2="406" y2="65" marker-end="url(#arrow-right)"/>
+      <line x1="582" y1="65" x2="596" y2="65" marker-end="url(#arrow-right)"/>
+      <line x1="685" y1="102" x2="685" y2="156" marker-end="url(#arrow-down)"/>
+    </g>
+    <g>
+      <rect x="600" y="160" width="170" height="70" rx="8" fill="#f6f8fa" stroke="#d0d7de"/>
+      <text x="685" y="190" text-anchor="middle" font-size="14" font-weight="600" fill="#24292f">5 Voices</text>
+      <text x="685" y="212" text-anchor="middle" font-size="12" fill="#57606a">rows 3000 and 3001</text>
+      <rect x="410" y="160" width="170" height="70" rx="8" fill="#f6f8fa" stroke="#d0d7de"/>
+      <text x="495" y="190" text-anchor="middle" font-size="14" font-weight="600" fill="#24292f">6 Conversion</text>
+      <text x="495" y="212" text-anchor="middle" font-size="12" fill="#57606a">GGUF q8_0</text>
+      <rect x="220" y="160" width="170" height="70" rx="8" fill="#f6f8fa" stroke="#d0d7de"/>
+      <text x="305" y="190" text-anchor="middle" font-size="14" font-weight="600" fill="#24292f">7 Measures</text>
+      <text x="305" y="212" text-anchor="middle" font-size="12" fill="#57606a">gate + card</text>
+      <rect x="30" y="160" width="170" height="70" rx="8" fill="#f6f8fa" stroke="#d0d7de"/>
+      <text x="115" y="190" text-anchor="middle" font-size="14" font-weight="600" fill="#24292f">8 Listening</text>
+      <text x="115" y="212" text-anchor="middle" font-size="12" fill="#57606a">blind pages</text>
+    </g>
+    <g stroke="#57606a" stroke-width="1.5">
+      <line x1="598" y1="195" x2="584" y2="195" marker-end="url(#arrow-left)"/>
+      <line x1="408" y1="195" x2="394" y2="195" marker-end="url(#arrow-left)"/>
+      <line x1="218" y1="195" x2="204" y2="195" marker-end="url(#arrow-left)"/>
+    </g>
+  </g>
+</svg>

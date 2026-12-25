@@ -2,16 +2,15 @@
 """Render the held-out short lines on one GGUF voice, the release gate's Part A material and the checkpoint card's
 short-line set: every line x draws 0..N-1, at a per-clip seed fixed by the line and the draw alone.
 
-From the lab's render_ship_ab.py (the `render` half; its `measure` half is the lab's exp059 machinery and is not
-here). Every arm, candidate and baseline, goes through this ONE code path with identical flags: the baked speaker,
-the backend's seeded talker sampling, the sub-talker sampling left on, and NO edge trimming (the edge and length
-measures are calibrated on untrimmed audio). A comparison whose arms took different render paths would be measuring
-the path.
+This is the render half only; the lab's duration measure (A2 in release_gate.py) is not here. Every arm, candidate and
+baseline, goes through this ONE code path with identical flags: the baked speaker, the backend's seeded talker
+sampling, the sub-talker sampling left on, and NO edge trimming (the edge and length measures are calibrated on
+untrimmed audio). A comparison whose arms took different render paths would be measuring the path.
 
-THE MATERIAL IS THE USER'S. The lab's set is EXP-059's held-out 200 sentences (pool-H.jsonl); it is not in this
-repository, which holds no text. --lines is a JSONL of {"digest": <any stable id>, "text": <the line>}, one row per
-sentence; the digest seeds the clip (seed = int(sha256(f"{digest}:{draw}")[:8], 16)), so the same file renders the
-same seeds on every arm. Candidate and baseline must be rendered from the same file.
+THE MATERIAL IS THE USER'S. The lab's set is 200 held-out sentences; it is not in this repository, which holds no
+text. --lines is a JSONL of {"digest": <any stable id>, "text": <the line>}, one row per sentence; the digest seeds
+the clip (seed = int(sha256(f"{digest}:{draw}")[:8], 16)), so the same file renders the same seeds on every arm.
+Candidate and baseline must be rendered from the same file.
 
 The output is <out>/<ARM>/manifest.jsonl and clips/<digest>-d<draw>.flac; the manifest's rows carry the text, seed,
 raw duration and the speech span (speech_s, from audio_trim at max_edge_s 0) the gate's runaway test reads.

@@ -1,0 +1,113 @@
+# Commands, in order
+
+Everything runs on Linux or WSL with a CUDA card (the reference machine: a 12 GB RTX 3080 Ti; the language phase took about two hours). Set the paths, then run each stage and read its record before the next.
+
+```bash
+pip install -r requirements.txt
+bash scripts/build_gguf_runtime.sh                 # qwen3-tts.cpp at the pinned commit + the two patches
+
+export RECIPE_WORK=~/recipe-work                   # everything the recipe writes; a native disk, never /mnt
+export TTS_BASE_MODEL=~/models/Qwen3-TTS-12Hz-1.7B-Base
+export SIDON_MODELS=~/models/sidon-v0.1
+export CV_ROOT=~/datasets/cv-yue-22                # or CV_MDC_ARCHIVE=<the MDC .tar.gz>
+export CV_ZHHK_MDC_ARCHIVE=~/datasets/mdc/common-voice-scripted-speech-27-0-chines-26ba81db.tar.gz
+                                                   # MDC dataset cmu5wp2bp00dgnq07ylmgbnrz, downloaded by you
+export DONOR_IDS=~/private/donor-ids.txt           # the donor's Common Voice pseudonym; never in this repository
+export LANG_SELECTED_DIR=~/datasets/cv-lang-v22    # or: a set already selected (audio/ + transcripts.tsv): no selector
+export SPEAKER_SELECTED_DIR=~/datasets/cv-voice6   #     is run for it, only ingest (see above)
+export VOICE_SOURCE=~/models/release-merged        # a merged checkpoint carrying the chosen rows 3000 and 3001
+export BASELINE_GGUF=~/.qwen-tts-gguf/v0.0.1       # v0.0.1 converted to GGUF
+export EVAL_LINES=~/eval/held-out-lines.jsonl      # {"digest", "text"} per line, 200 lines
+export EVAL_PROSE=~/eval/prose                     # <id>.txt: title, blank line, paragraphs; plus about.json
+
+python recipe.py check                             # paths, modules, runtime, free card memory
+python recipe.py select                            # 1
+python recipe.py cleanup                           # 2   (GPU: Sidon, the codec)
+python recipe.py sets                              # 3
+python recipe.py train-lang                        # 4a  (GPU; refuses only on MEASURED free memory below
+                                                   #      [train].min_free_mib: nvidia-smi x3, then torch; if
+                                                   #      neither can measure, WARNING, proceeds, records card_free)
+python recipe.py train-spk                         # 4b  (GPU)
+python recipe.py bake                              # 5
+python recipe.py convert                           # 6
+python recipe.py render                            # 7a  (GPU)
+python recipe.py gate                              # 7b  (GPU: Qwen3-ASR, the aligner)
+python recipe.py card                              # 7c  (GPU: SenseVoice, ECAPA)
+python recipe.py pages                             # 8   (GPU: the redraw)
+python recipe.py score                             # any time after 4a or 4b: the saved checkpoints, scored
+```
+
+Or all of them in one command, which also verifies the result: `python recipe.py run --profile 1_7b` (below).
+
+Add `--dry-run` to any stage to print what it would run. Every stage writes `$RECIPE_WORK/records/<stage>.json` (commands, data sha256, MLflow run id, this repository's commit) and logs to `$RECIPE_WORK/logs/`. Those records ship with any weights this recipe produces.
+
+The stages that add a Mandarin row to the released v0.0.5 all begin with `row-`. `python recipe.py run --profile v0_0_6` runs them in order: [Rebuild v0.0.6](rebuild-v0.0.6.md). To give another model another language, use the trainer by itself: [Giving a finished model one language back](other-languages.md#giving-a-finished-model-one-language-back).
+
+## What an export holds
+
+Each phase writes a whole model to `train/<phase>/final_merged`. Its `speech_tokenizer` is a link to the base model's folder, because no phase changes it and a copy is 682 MB. So keep `TTS_BASE_MODEL` where it is while you use an export. To move an export to another machine, copy it with links followed (`cp -rL`, `rsync -L`): `hf upload` and other tools that skip links to folders leave the tokenizer out without saying so. On a filesystem without links the trainer refuses before it starts; `copy_speech_tokenizer = true` in `[train]` writes a real copy into each export instead.
+
+## Fetch the models once
+
+They are not downloaded by the stages:
+
+```bash
+hf download Qwen/Qwen3-TTS-12Hz-1.7B-Base --local-dir "$TTS_BASE_MODEL"
+hf download Qwen/Qwen3-TTS-Tokenizer-12Hz                           # the encode step's codec, from the HF cache
+hf download sarulab-speech/sidon-v0.1 feature_extractor_cuda.pt decoder_cuda.pt --local-dir "$SIDON_MODELS"
+hf download facebook/w2v-bert-2.0 preprocessor_config.json --local-dir "$SIDON_MODELS/w2v-bert-2.0-fe"
+hf download Qwen/Qwen3-ASR-1.7B                                      # the measures' recogniser, from the HF cache
+hf download FunAudioLLM/SenseVoiceSmall \
+    --local-dir ~/.cache/modelscope/models/iic--SenseVoiceSmall/snapshots/main   # where src/steps.py looks for it
+```
+
+Those locations are where the code looks (the HF cache for the tokenizer and Qwen3-ASR; the snapshot directory above for SenseVoice, the aligner and second recogniser). The `w2v-bert-2.0-fe/preprocessor_config.json` the recipe looks for was not fetched by a recorded command; it is a `SeamlessM4TFeatureExtractor` config (80 mel bins, 16 kHz, stride 2), which is what facebook/w2v-bert-2.0 ships. Compare before relying on it.
+
+## One command: `run --profile`
+
+`python recipe.py run --profile NAME` runs `check`, `select`, `cleanup`, `sets`, `train-lang`, `train-spk`, `bake`,
+`convert` and `verify` in that order, or the stages in the profile's own `run` list. A profile is a `[profile.NAME]`
+table in `recipe.toml` that names only what differs from the tables above it, plus its own `pins`, `release`, `stages`
+and `published` tables.
+
+- **Pins.** Before anything runs, the profile must pin the base model's revision, the datasets, each set's selection
+  sha256, the trainer's sha256, the runtime commit, and `[train].seed`. A missing pin is refused by name, and so is a
+  trainer or runtime that differs from its pin. The base model's revision is checked when `hf download --local-dir`
+  recorded it. Each selection is checked right after `select`, unless its pin is `"record"`, which means this build
+  establishes it.
+- **Resume.** A stage is finished when `records/<stage>.json` exists and was written by the same profile. A rerun
+  skips finished stages, but never `check` and the last check (`verify`, `row-verify`). It prints a note for a skipped
+  stage that ran with another `recipe.toml`. The first stage that fails stops the run, which prints that stage's log.
+- **Convert.** It writes the q8_0 talker. With `[convert].q4_0 = true` it also writes a Q4_0 talker from the q8_0
+  file, using the vendored `scripts/cp_requant.py`. Only the transformer blocks' linear weights become Q4_0; heads,
+  embeddings and norms stay q8_0. It then writes `SHA256SUMS` beside them.
+- **Verify.** It compares `SHA256SUMS` with `[profile.NAME.release]` and reports each file as match, MISMATCH,
+  missing or not recorded. On a mismatch, it compares each stage's recorded output digest with
+  `[profile.NAME.stages]` and names the first stage that differs. `records/verify.json` holds every stage's digest,
+  ready to copy into the profile once a build is released.
+- **Requant check.** `python recipe.py requant-check --profile 1_7b --q8 <the published q8_0 talker>` rebuilds the
+  Q4_0 talker from the published q8_0 file alone, and compares it with the published Q4_0's sha256.
+
+The `1_7b` profile's release hashes are not recorded yet: this recipe without the register filter has not been
+released. `verify` reports its talkers as "not recorded" until they are.
+
+### Expected times on a 12 GB card (RTX 3080 Ti)
+
+| Stage | Time | Source |
+|---|---|---|
+| `train-lang` | about 7 h on v0.0.5's 62,608 rows; longer now, since the language sets are no longer register-filtered | the v0.0.5 rebuild |
+| every other stage, together | about 1 h | the v0.0.5 rebuild, about 8 h end to end |
+| `convert`'s Q4_0 step | 20 s (CPU) | `requant-check` on the published 1.7B q8_0 talker, under WSL |
+
+The other stages have not been timed one by one.
+
+## Render languages
+
+`src/gguf_backend.py` takes each of the ten languages Qwen3-TTS has an id for, by name or code, as `--language` on its
+command line and as `language=` in `render()`: Chinese `zh`, English
+`en`, Japanese `ja`, Korean `ko`, German `de`, French `fr`, Russian `ru`, Spanish `es`, Italian `it`, Portuguese `pt`.
+`chinese`, `cantonese`, `zh` and `yue` all send `zh`, which v0.0.5 reads as Cantonese. A model can name more languages in
+its config's `codec_language_id`, and each is asked for by that name. `cmn` and `mandarin` are taken only by a model with
+Mandarin on a different row from Cantonese; v0.0.5 has none, so it refuses them. Any other name is refused with the list.
+Accepting a name says nothing about how well a checkpoint speaks that language. `python src/test_gguf_language.py` checks
+all of this without a trained model.

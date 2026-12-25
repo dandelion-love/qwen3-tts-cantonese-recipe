@@ -1,5 +1,5 @@
 {
- "why": "Libraries embedded in the listening pages' panel v3 (TASK-PARTICLE-DPO-001, W37, owner 2026-10-10). Each file is byte for byte from the npm tarball named, whose integrity matched npm's when fetched. build_pool_page.py refuses to build if any file's sha256 differs. MIT only: pitchfinder (GPL-3.0) and Essentia.js (AGPL-3.0) were excluded on license. fft.js ships no LICENSE file; its package.json carries the MIT grant and author.",
+ "why": "Libraries embedded in the listening pages' panel v3 (2026-10-10). Each file is byte for byte from the npm tarball named, whose integrity matched npm's when fetched. build_pool_page.py refuses to build if any file's sha256 differs. MIT only: pitchfinder (GPL-3.0) and Essentia.js (AGPL-3.0) were excluded on license. fft.js ships no LICENSE file; its package.json carries the MIT grant and author.",
  "packages": {
   "pitchy": {
    "version": "4.1.0",

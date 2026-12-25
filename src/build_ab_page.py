@@ -2,8 +2,8 @@
 """The standard listening page (the lab's build_ab_page.py, pruned to what build_story_page.py uses): build_html, the
 answer code's grammar and parse_code, per-character marks, notes, 1-5 ratings and the About dialog.
 
-WHY THIS PAGE. The owner, 2026-10-11: "Listen test should follow the same format, hot keys, and visualization as the
-other skill, build on it." A trial plays its voices in order (Space) or one at a time (a, b, c); verdict keys advance
+ONE STANDARD PAGE (2026-10-11): every listening test has the same format, hot keys and visualization. A trial plays
+its voices in order (Space) or one at a time (a, b, c); verdict keys advance
 at once; the pitch-and-energy panel is hidden by default (V toggles, ? opens help), and the |S= field records what
 was showing at each verdict.
 
@@ -12,9 +12,9 @@ THE CODE.  <ID>:<one answer character per trial, in page order, '-' unanswered>|
   RATINGS_GRAMMAR). parse_code(code, key) is the one reader; build_story_page.py round-trips a code through it
   before it writes a page.
 
-PER-CHARACTER MARKS (owner, 2026-10-17: "For all listen test we need to be able to mark each words"). A click toggles
-a CJK character as mispronounced on that side. The key gives each trial its cjk_len, never the sentence. Marks are
-secondary and never decide a verdict, and a mark is a positive, never a clearance.
+PER-CHARACTER MARKS (on every listening test since 2026-10-17). A click toggles a CJK character as mispronounced on
+that side. The key gives each trial its cjk_len, never the sentence. Marks are secondary and never decide a verdict,
+and a mark is a positive, never a clearance.
 
 FLAC, never MP3: a lossy codec is entitled to alter exactly the high-frequency detail a listener is asked to mark.
 The lab's A/B, audition and ship-gate page builders, their v1 rebuilds and their self-test harness are not here.
@@ -34,8 +34,8 @@ GAP_MS = 400                     # between two clips of a trial played in order
 
 RESERVED_KEYS = {"v", "V", "?", " "}      # the panel's keys and Space
 
-# PER-CHARACTER MARKS (owner, 2026-10-17: "For all listen test we need to be able to mark each words"). Opt-in per
-# page (build_html's `marks`), so every page built before stays byte-identical. Under each player the trial's sentence
+# PER-CHARACTER MARKS (2026-10-17). Opt-in per page (build_html's `marks`), so every page built before stays
+# byte-identical. Under each player the trial's sentence
 # is shown as chips; a CJK character toggles a mark for that side, anything else is shown and not markable. A mark is a
 # POSITIVE, never a clearance: no page plants a mispronunciation, so an unmarked character is not certified right.
 MARK_GRAMMAR = ("|M=<token>,...  (pages whose key says \"marks\": true, since 2026-10-17; required there and refused "
@@ -62,26 +62,6 @@ def is_cjk(ch: str) -> bool:
 def cjk_chars(text: str) -> list[str]:
     """The markable characters of a sentence, in order; a mark's index is a position in this list."""
     return [c for c in text if is_cjk(c)]
-
-
-V1 = {
-    "BM-064-TAILS": {
-        "title": "Stray sounds after speech (set T)",
-        "question": "Is there a stray sound after the speech has ended (a click, breath-like blip or murmur, separate "
-                    "from the words)?",
-        "options": [("a", "A only"), ("b", "B only"), ("2", "Both"), ("n", "Neither"), ("?", "Can't tell")],
-        # which sides each answer says carry the defect; None is no claim
-        "sides": {"a": ["A"], "b": ["B"], "2": ["A", "B"], "n": [], "?": None},
-        "arms": ("ORIG", "CLEAN"), "calibration": "page",
-    },
-    "BM-LANG-REPAIR": {
-        "title": "Lost speech check (set R)",
-        "question": "Does either version lose or cut off any speech (a syllable, part of the last word)?",
-        "options": [("a", "A lost speech"), ("b", "B lost speech"), ("n", "Neither"), ("?", "Can't tell")],
-        "sides": {"a": ["A"], "b": ["B"], "n": [], "?": None},
-        "arms": ("ORIGINAL", "REPAIRED"), "calibration": "trial",
-    },
-}
 
 
 def flac_bytes(y, sr) -> bytes:
@@ -386,16 +366,16 @@ def build_html(session: str, title: str, h1: str, intro: str, question: str, opt
     a dialog from an "About this text" button on the card (key I): who wrote the material, why, and how it was judged.
     Text is escaped; paragraphs split on blank lines. It never changes the code or the answers.
     `show_text=False` hides the sentence line above the players (a long text with marks is already shown under each
-    player, owner 2026-10-18: "no need to repeat the text 4 times"); default True is byte-identical.
+    player, so the page need not repeat it); default True is byte-identical.
     `preset` (default off, byte-identical): {"v": {trial: answer}, "mk": {trial: {side: [i]}}, "t": label}, shown
     when this browser has nothing saved, so a published demo opens with a listener's answers and marks.
-    `notes` (default off, byte-identical): a free-form box per trial and one for the whole page (owner 2026-10-19: "We
-    should give a free form feedback provider option"), saved with the answers and carried as |N= (NOTES_GRAMMAR).
+    `notes` (default off, byte-identical): a free-form box per trial and one for the whole page, saved with the answers
+    and carried as |N= (NOTES_GRAMMAR).
     `ratings` (default off, byte-identical): every voice is rated 1-5 ("sounds natural"), keys 1-5 rating the voice
     playing or last played and starting the next; the trial's answer is DERIVED from the ratings (the top voice, or
-    Same on a tie) and the buttons still override it. Carried as |R= (RATINGS_GRAMMAR). Owner 2026-10-19: marks are
-    "boolean and not a spectrum", "we need to be more granular or a total tally, instead of pure preference", and
-    then "refocus/tune for smooth and quick judgement while retaining the non boolean/tally nature"."""
+    Same on a tie) and the buttons still override it. Carried as |R= (RATINGS_GRAMMAR). Why (2026-10-19): a mark is
+    yes or no, not a scale, and a pure preference is not granular enough; a rating is graded and still a quick
+    judgement."""
     why = check_keys(options, trials[0]["l"], list(extra))
     if about is not None and len(about) != len(trials):
         raise SystemExit(f"{session}: {len(about)} about entries for {len(trials)} trials")
@@ -690,15 +670,14 @@ def groups_of(key: dict) -> list[dict]:
     """The page's answer groups, main first: {"name" ("" for the main), "answers", "sides" (answer -> the sides it
     names, None for no claim; absent on a rating), "control_hit" ("planted": naming the planted side detects the
     control; "unplanted": preferring the untouched side does)}. A key written before groups existed is read through
-    its options, or through V1 for a v1 key."""
+    its options."""
     if key.get("groups"):
         return key["groups"]
     if "options" in key:
         sides = {o["answer"]: o["sides"] for o in key["options"] if "sides" in o}
         return [{"name": "", "answers": [o["answer"] for o in key["options"]], "sides": sides or None,
                  "control_hit": "planted"}]
-    spec = V1[key["bm"]]
-    return [{"name": "", "answers": [c for c, _ in spec["options"]], "sides": spec["sides"], "control_hit": "planted"}]
+    raise SystemExit("this key names neither groups nor options, so its answers cannot be read")
 
 
 MARK_TOKEN = re.compile(r"(?:A(?P<A>[0-9]+(?:\.[0-9]+)*))?(?:B(?P<B>[0-9]+(?:\.[0-9]+)*))?(?:C(?P<C>[0-9]+(?:\.[0-9]+)*))?")

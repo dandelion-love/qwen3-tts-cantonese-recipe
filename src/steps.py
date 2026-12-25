@@ -1,7 +1,9 @@
 """The analysis and cleanup steps the recipe uses. Each is small, versioned and named for what it measures or
 makes; a change of method is a new version, which makes a new layer beside the old one rather than rewriting it
-(store.py). Copied from the lab's scripts/analysis/canto/steps.py with only the steps below kept; every kept
-function is unchanged, so a layer's code hash (store.Step.code_sha) still names exactly what made it.
+(store.py). Copied from the lab's analysis steps with only the steps below kept. The code of every kept step is
+unchanged; some docstrings were reworded on 2026-12-24. A layer's code hash (store.Step.code_sha) covers docstrings
+too, and six steps have a new hash (tails, edges, trim, pad, sidon, dynamics). So on a store made before that date, a
+cleanup re-run makes all its layers again, Sidon and the codec included, with the same code.
 
 THE CLEANUP (the D1 recipe, locked 2026-10-22), in the order it runs:
 
@@ -118,7 +120,7 @@ register(Step("energy", "1", energy, params={"hop_s": 0.01, "floor_db": -40.0, "
 
 # ---------------------------------------------------------------------- tails
 def tails(clip, parents, p):
-    """EXP-059's registered detector: D (energy or voiced stretch after a 0.4 s pause) and D_loose."""
+    """The detached-tail detector (tail_detector.py): D (energy or voiced stretch after a 0.4 s pause) and D_loose."""
     import tail_detector as bp
     y, sr = load(clip)
     t = bp.tails_of(y, sr)
@@ -728,7 +730,7 @@ def edge_core(segs, db, p):
     within core_db of the loudest qualifying segment.
 
     v1 (core_gap_s None) took the first to the last qualifying segment, so a loud edge sound of 0.1 s or more was
-    absorbed into the speech and never reported (review of PR #165, 2026-10-17).
+    absorbed into the speech and never reported (found in review, 2026-10-17).
 
     v2 groups the qualifying segments into runs whose gaps are under core_gap_s (D's 0.4 s pause rule). The core is
     the run holding the loudest segment, extended to any other run spanning at least core_phrase_s (a phrase after a
@@ -810,8 +812,8 @@ def edges(clip, parents, p):
     Active runs closer than merge_s merge into one event. A run touching the region's speech side is the speech's own
     onset or decay: recorded as lead_attached_s / trail_attached_s and not counted as an event.
 
-    GRADED LEVELS, per end, whether or not any event crosses the threshold (owner, 2026-10-17: "Boolean is too
-    harsh"): lead_level / trail_level hold peak_db_rel_speech (the region's loudest 5 ms RMS frame re the speech's
+    GRADED LEVELS, per end, whether or not any event crosses the threshold (2026-10-17: a yes or no is too
+    harsh): lead_level / trail_level hold peak_db_rel_speech (the region's loudest 5 ms RMS frame re the speech's
     loudest), energy_db_rel_speech (the region's summed energy re the speech's; it grows with the region's length),
     floor_db (as above) and max_event_db (the loudest event's envelope peak, None without one). The region here
     excludes the attached stretch, so the speech's own onset and decay do not set it.
@@ -868,11 +870,11 @@ TRIM_PARAMS = {"lead_s": 0.10, "tail_s": 0.30}
 
 
 def trim(clip, parents, p):
-    """Both ends cut to the speech (owner, 2026-10-19: "the Sidon output should be trimmed on both end as well"):
-    the clip from edges v2's core start, less its attached onset and lead_s, to its core end, plus its attached decay
-    and tail_s. Everything outside -- silence, stray sounds and breaths alike -- is removed, unlike repair_edges, which
-    replaces sounds and keeps the duration. tail_s is wider than lead_s on purpose: the model learns where to stop
-    from what follows the last word, and v0.0.1's raw clips end a median 0.19 s after it (EXP-083 diagnosis).
+    """Both ends of the Sidon output cut to the speech (2026-10-19): the clip from edges v2's core start, less its
+    attached onset and lead_s, to its core end, plus its attached decay and tail_s. Everything
+    outside -- silence, stray sounds and breaths alike -- is removed, unlike repair_edges, which replaces sounds and
+    keeps the duration. tail_s is wider than lead_s on purpose: the model learns where to stop
+    from what follows the last word, and v0.0.1's raw clips end a median 0.19 s after it (measured).
 
     A clip the cut would not shorten is NOT rewritten (its row points at the source file). A cut clip is a new FLAC
     in this layer's audio/ at the source's rate and subtype, sample-identical to the source over the kept span."""
@@ -911,9 +913,9 @@ register(Step("trim", "1", trim, parents=("edges",), params=TRIM_PARAMS))
 
 
 def pad(clip, parents, p):
-    """The trimmed clip with the cut restored as DIGITAL SILENCE, back to the source's length (EXP-095's arm B, made a
-    step 2026-10-20): trimming removed Sidon's noisy edges, which caused EXP-083's runaways, and with them every edge
-    silence, which caused EXP-091's skipped text; zeros put the silence back without the noise. A clip trim left
+    """The trimmed clip with the cut restored as DIGITAL SILENCE, back to the source's length (a step since
+    2026-10-20): trimming removed Sidon's noisy edges, which had caused runaways, and with them every edge silence,
+    without which a trained build skipped text; zeros put the silence back without the noise. A clip trim left
     alone is not rewritten. A padded clip is a new FLAC in this layer's audio/, exactly the source's length, equal to
     the trimmed file over the kept span and zero outside it."""
     import hashlib
@@ -943,11 +945,11 @@ def pad(clip, parents, p):
 register(Step("pad", "1", pad, parents=("trim",)))
 
 
-# ---------------------------------------------------------------------- sidon: speech restoration (EXP-083)
+# ---------------------------------------------------------------------- sidon: speech restoration
 class Sidon:
     """Sidon v0.1 as its authors' demo runs it (sarulab-speech/sidon_demo_beta app.py). `models` holds the two
     TorchScript files from sarulab-speech/sidon-v0.1 (feature_extractor_cuda.pt, decoder_cuda.pt) and, in
-    w2v-bert-2.0-fe/, facebook/w2v-bert-2.0's preprocessor_config.json. Copied from the lab's build_sidon_page.py."""
+    w2v-bert-2.0-fe/, facebook/w2v-bert-2.0's preprocessor_config.json."""
 
     def __init__(self, models: Path):
         import torch
@@ -988,9 +990,10 @@ def loud_half_rms(y: np.ndarray, sr: int) -> float:
 def sidon(clip, parents, p):
     """The clip restored by Sidon (sarulab-speech/sidon-v0.1, the authors' demo inference: 50 Hz high-pass, 16 kHz in,
     48 kHz out), resampled to the clip's own rate and level-matched to it on the loudest half of its 10 ms frames, as
-    BM-SIDON-1 was heard (22 of 24 preferred, blind, no marks). Every clip is rewritten: a NEW FLAC (PCM_16) in this
-    layer's audio/; the raw file is never touched. Recorded per clip: the 10 ms energy-envelope correlation with the
-    raw clip, and the length check, so a restoration that wandered can be found and excluded later."""
+    it was heard in a blind listening test (the restored clip preferred in 22 of 24, no marks). Every clip is
+    rewritten: a NEW FLAC (PCM_16) in this layer's audio/; the raw file is never touched. Recorded per clip: the 10 ms
+    energy-envelope correlation with the raw clip, and the length check, so a restoration that wandered can be found
+    and excluded later."""
     import hashlib
     import librosa
     import soundfile as sf

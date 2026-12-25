@@ -1,10 +1,16 @@
 # The recipe, in one file: every hyperparameter, threshold and path that recipe.py uses.
 #
-# This is H1 (the lab's EXP-100), chosen by the owner for v0.0.5 on 2026-10-22 ("I think 100 is worth a release",
-# both voices): the D1 recipe -- Sidon restoration, the raw clip's dynamics put back, both ends trimmed to the speech,
-# the speaker clips padded back with digital silence, v0.0.1's training recipe -- with Common Voice zh-HK 27.0 added
-# to the language phase. A change to any value in [data], [cleanup], [sets], [train] or [bake] is a different
-# recipe, not a tuning of this one.
+# This is H1, the build chosen for v0.0.5 on 2026-10-22 (on both voices): the D1 recipe -- Sidon restoration, the raw
+# clip's dynamics put back, both ends trimmed to the speech, the speaker clips padded back with digital silence,
+# v0.0.1's training recipe -- with Common Voice zh-HK 27.0 added to the language phase. A change to any value in
+# [data], [cleanup], [sets], [train] or [bake] is a different recipe, not a tuning of this one.
+#
+# AND [data] HAS CHANGED SINCE v0.0.5: the language sets no longer use the register filter (require_colloquial). It kept
+# only transcripts carrying a colloquial Cantonese marker, which dropped formal written Chinese, idioms, place names
+# and short phrases that the speakers read in Cantonese -- the material a model reading books and news needs. On
+# zh-HK it halves the selection (60,329 clips to 29,562, measured below). So this file is no longer v0.0.5's recipe:
+# to rebuild v0.0.5, check out the tag v0.0.5. recipe.py refuses require_colloquial = true on any [data] set but
+# [data.speaker]. The expected counts of the two language sets are not recorded until a build measures them.
 #
 # Paths: absolute, ~, or ${VAR} (expanded from the environment; unset is empty, and a stage that needs it refuses).
 # Nothing here may point inside this repository: the recipe writes audio, codes and weights, and none of that may
@@ -28,7 +34,10 @@ donor_ids = "${DONOR_IDS}"                 # a file OUTSIDE this repository: the
 # the donor's 343 came from an unrecorded earlier release); zh-HK is selected from its MDC archive.
 lang_selected_dir = "${LANG_SELECTED_DIR}"
 speaker_selected_dir = "${SPEAKER_SELECTED_DIR}"
+replay_set = "${REPLAY_SET}"               # trainer rows in other languages (only when [train].replay_share is set)
 voice_source = "${VOICE_SOURCE}"           # a merged checkpoint carrying the chosen voice rows (bake)
+v005_adapter = "${V005_ADAPTER}"           # the published v0.0.5 adapter, downloaded (row-start)
+row_start = "${ROW_START}"                 # empty: row-start puts v0.0.5 together from its adapter; or a merged v0.0.5
 baseline_gguf = "${BASELINE_GGUF}"         # v0.0.1 as a GGUF directory (the baseline every test compares against)
 eval_lines = "${EVAL_LINES}"               # held-out short lines, JSONL {"digest", "text"} (render, card, gate)
 eval_prose = "${EVAL_PROSE}"               # long prose: <id>.txt (title, blank line, paragraphs) + about.json (pages)
@@ -36,11 +45,11 @@ eval_prose = "${EVAL_PROSE}"               # long prose: <id>.txt (title, blank 
 # ---------------------------------------------------------------------------------------------------- 1. data
 [data.language]
 # v0.0.1's language set: Common Voice yue 22.0, every speaker. Measured in the lab (2026-10-18): NOT gender-filtered,
-# whatever its register once said; the selector's floor was 3 s and the ingest's floor 4 s, which together gave
+# whatever an earlier note said; the selector's floor was 3 s and the ingest's floor 4 s, which together gave
 # 33,104 clips. A fresh download reproduces this only if Common Voice still serves the same 22.0 release.
 # THE INGEST TRIMMED EDGE SILENCE (measured 2026-10-22, for this repository): 40 of 40 sampled rows of v0.0.1's set
 # match the decoded clip after ingest_recordings' --trim-silence (threshold 0.15, margin 0.20 s) to 0.02 s, and 7 of
-# 40 match it untrimmed. The lab's dataset register says "WITHOUT --trim-silence"; the files say otherwise.
+# 40 match it untrimmed. An earlier note said the set was made without it; the files say otherwise.
 collection = "lang"
 cv_release = "22.0"
 locale = "yue"
@@ -48,7 +57,7 @@ splits = ["validated"]
 min_duration = 3.0                         # selector, on Common Voice's own clip_durations.tsv
 max_duration = 30.0
 gender = ""                                # "" = no gender filter
-require_colloquial = true                  # transcripts with colloquial Cantonese markers only
+require_colloquial = false                 # never on a language set: recipe.py refuses true here (header)
 drop_down_voted = true
 seed = 4242
 ingest_min_duration = 4.0                  # on the decoded, edge-trimmed 24 kHz audio (ingest_recordings.py)
@@ -56,14 +65,20 @@ ingest_max_duration = 30.0
 ingest_trim_silence = true                 # ingest_recordings --trim-silence at its defaults (0.15, 0.20 s)
 speaker_id = "cv_yue_v22"                  # one constant for every language row, as v0.0.1
 selected_dir = "lang_selected_dir"         # [paths] entry that, when set, replaces the selector for this set
-expect_clips = 33104                       # v0.0.1's count; a different count is reported, not refused
-expect_rows = 33097                        # after the Sidon exclusion (7 in the lab)
+# expect_clips / expect_rows: not recorded. v0.0.1's 33,104 clips (33,097 rows) were selected WITH the register
+# filter; the yue 22.0 pool is not held to re-count without it, and a set given as lang_selected_dir that records
+# require_colloquial = true in its selection.json is refused. A set's count is reported, never refused.
 
 [data.zhhk]
-# Common Voice zh-HK 27.0, the Hong Kong half of H1's language phase (EXP-100). Only on Mozilla Data Collective, as
+# Common Voice zh-HK 27.0, the Hong Kong half of H1's language phase. Only on Mozilla Data Collective, as
 # one archive; you download it under MDC's terms (no re-hosting, no identifying contributors). The lab's selection:
 # validated, 3-30 s, colloquial transcripts, no down-votes, no gender or accent filter, seed 4242 -> 29,562 clips,
-# 42 h, 1,946 contributors -> 29,511 rows (exp100 counted 46 excluded by env_corr; 51 fewer than selected in all).
+# 42 h, 1,946 contributors -> 29,511 rows (46 excluded by env_corr; 51 fewer than selected in all).
+# THIS RECIPE DROPS THE REGISTER FILTER (header). Measured 2026-11-27 with select_mdc.py --dry-run on the same archive
+# and filters: 94,172 validated clips; 28,133 dropped by duration, 5,710 by down-votes; register filter off -> 60,329
+# selected, 80.99 h, median 4.46 s, 2,288 contributors (on -> 29,562, 42.04 h, 1,946, as the lab's). Those are selector
+# counts: ingest and the Sidon exclusion have not been run on the 60,329, so expect_clips / expect_rows are not
+# recorded.
 collection = "zhhk"
 archive = "zhhk_mdc_archive"               # always read from this [paths] entry (select_mdc.py)
 locale = "zh-HK"
@@ -71,15 +86,13 @@ splits = ["validated"]
 min_duration = 3.0
 max_duration = 30.0
 gender = ""
-require_colloquial = true
+require_colloquial = false                 # never on a language set (header)
 drop_down_voted = true
 seed = 4242
 ingest_min_duration = 3.0                  # the lab ingested zh-HK at 24 kHz FLAC, 3-30 s
 ingest_max_duration = 30.0
 ingest_trim_silence = false                # measured: 30 of 30 sampled lab clips equal the untrimmed decode
 speaker_id = "cv_zhhk_27"
-expect_clips = 29562
-expect_rows = 29511
 
 [data.speaker]
 # The voice donor's clips: one Common Voice contributor, selected by the pseudonym in [paths].donor_ids.
@@ -91,7 +104,7 @@ splits = ["validated"]
 min_duration = 3.0
 max_duration = 30.0
 gender = ""
-require_colloquial = false
+require_colloquial = false                 # the one set that may opt in to the register filter
 drop_down_voted = true
 seed = 4242
 # The donor's 343 = the lab's 348 selected clips through ingest --trim-silence at a 4.0 s floor (measured
@@ -112,7 +125,7 @@ sidon = { model = "sarulab-speech/sidon-v0.1", device = "cuda:0" }        # mode
 dynamics = { frame_s = 0.01, smooth_s = 0.05, speech_floor_db = 30.0, max_gain_db = 8.0 }
 trim = { lead_s = 0.10, tail_s = 0.30 }    # cut to edges v2's speech core: 0.10 s before, 0.30 s after
 pad_sets = ["speaker"]                     # digital silence back to the source length: SPEAKER clips only.
-                                           # Padding the language set too brought runaways back (EXP-099 D2);
+                                           # Padding the language set too brought runaways back when tried;
                                            # zh-HK is a language set, so it is trimmed and not padded.
 encode = { tokenizer = "Qwen/Qwen3-TTS-Tokenizer-12Hz", device = "cuda:0" }
 env_corr_min = 0.5                         # exclude a clip whose Sidon output's 10 ms envelope correlates < 0.5
@@ -126,12 +139,12 @@ zhhk = { file = "part-zhhk.jsonl", from_step = "trim" }
 speaker = { file = "part-spk.jsonl", from_step = "pad" }
 
 [sets.train]                               # the training sets: their parts concatenated in this order
-language = { file = "lang-yue-zhhk.jsonl", parts = ["language", "zhhk"] }     # yue rows first, as exp100.stage_sets
+language = { file = "lang-yue-zhhk.jsonl", parts = ["language", "zhhk"] }     # yue rows first, as v0.0.5
 speaker = { file = "spk-pad.jsonl", parts = ["speaker"] }                      # D1's speaker set, unchanged
 
 # ---------------------------------------------------------------------------------------------------- 4. training
 [train]
-# exp083.RECIPE, v0.0.1's recipe: LoRA r32/a64, lr 1e-4, warmup 0.03, batch 1 x grad-accum 4, one epoch, no
+# v0.0.1's recipe: LoRA r32/a64, lr 1e-4, warmup 0.03, batch 1 x grad-accum 4, one epoch, no
 # sub-talker loss, sdpa, a checkpoint every 500 steps (a run without per-step checkpoints loses everything to a
 # crash; the trainer's own default is 0, so it is passed here, always).
 batch_size = 1
@@ -145,43 +158,71 @@ checkpoint_every_epochs = 0
 checkpoint_every_steps = 500
 sub_talker_weight = 0
 attn_implementation = "sdpa"
-# THE SEED (owner, 2026-10-23: "If we ship, it means we don't have a reproducible recipe"). Two unseeded trainings of
+# THE SEED (2026-10-23): a release needs a recipe that can be repeated. Two unseeded trainings of
 # this recipe on near-identical data lost 158 and 148 last characters against the lab's 132; evaluation noise is about
 # 4.5. With a seed the trainer fixes the order and the LoRA init and uses deterministic GPU kernels: two seeded 30-step
 # runs gave bit-identical adapters (unseeded runs differ by 0.046), about 7% slower. Changing it is a new draw, not
 # a new recipe: compare recipes over several seeds.
 seed = 1
 fast_kernels = false                     # true: seeded but fast GPU kernels (about 0.0005 apart after 30 steps instead of 0.0); for exploration only, a release trains exact
+# Which public base the build trains: "1b7" (Qwen3-TTS-12Hz-1.7B-Base) or "0b6" (the 0.6B-Base, with [paths].base_model
+# pointed at it). Every size check reads this: the base before training, each export after it, the bake and the
+# conversion. A checkpoint whose config.json has no tts_model_size is refused whatever it says, because Qwen-TTS
+# Studio's converter reads a missing size as 0b6. On 0b6 the talker is 1024 wide, so 1.7B voice rows cannot be
+# copied: give the voice's clips in [bake].voice_audio.
+model_size = "1b7"
 language_extra = ["--keep_speaker_encoder"]          # from the public base; the speaker phase needs the encoder
 speaker_name = "hk_voice_343"                        # one voice per speaker phase, baked at row 3000
+speaker_extra = []                                   # more trainer arguments for the speaker phase only, e.g.
+                                                     # ["--keep_step_checkpoints"] to score its steps
 min_free_mib = 10000                                 # refuse to start on a card with less free memory
+copy_speech_tokenizer = false                        # true: a 682 MB copy in every export instead of a link to the
+                                                     # base's folder (docs/commands.md, "What an export holds")
+# EACH LANGUAGE UNDER ITS OWN ID (off; v0.0.5 was trained without it). docs/other-languages.md and
+# trainer/languages.py say what each key does. Uncommenting these lines is a different recipe, and `run --profile` then
+# needs the replay rows pinned: replay_sha256 in the profile's pins.
+# replay_share = 0.15                                # the share of rows drawn from [paths].replay_set
+# [train.languages]
+# names = { cantonese = 2055, yue = 2055, cmn = 2087, mandarin = 2087 }
+# copy = { cmn = "chinese" }
+# train = ["chinese"]
+# primary_language = "chinese"
+# primary_untagged_share = 0.25
 
 # ---------------------------------------------------------------------------------------------------- 5. voices
 [bake]
-# The chosen vectors replace the trained row (owner: "choose, never assume"). Rows are copied from
+# The chosen vectors replace the trained row: the voice is chosen, not assumed. Rows are copied from
 # [paths].voice_source: today v0.0.1's single-clip 343 vector at 3000 and the 777 averaged vector at 3001.
-voices = { hk_voice_343 = 3000, hk_voice_777 = 3001 }   # 777 is still baked but no longer evaluated or shipped;
-                                                      # it leaves the bake once EXP-109 (which builds from here) ends
+voices = { hk_voice_343 = 3000, hk_voice_777 = 3001 }   # 777 is still baked but no longer evaluated or shipped.
+# A row is copied from voice_source only when it is as wide as the target's (2048 on 1.7B, 1024 on 0.6B). For any other
+# target, each voice is derived instead: the language export's speaker encoder run over the clips named here and the
+# vectors averaged, the arithmetic of the speaker phase's row 3000. NAME = "clip" or ["clip", ...]; ${VAR} expands.
+# Empty on a 1.7B build. A voice that can be neither copied nor derived is refused, never filled with a slice.
+voice_audio = {}
 
 # ---------------------------------------------------------------------------------------------------- 6. conversion
 [convert]
 key = "recipe-h1"                          # the GGUF cache key (qwen-talker-<key>-q8_0.gguf)
 quant = "q8_0"
+q4_0 = true                                # also qwen-talker-<key>-q4_0.gguf: Q4_0 on the transformer blocks' linear
+                                           # weights only, made from the q8_0 file by scripts/cp_requant.py; heads,
+                                           # embeddings and norms stay q8_0. The 1.7B release ships it as the default
+                                           # talker. Off on a 0.6B build: there an ASR check found it dropping text.
 
 # ---------------------------------------------------------------------------------------------------- 7. evaluation
 [eval]
-voices = ["hk_voice_343"]                  # v0.0.5 ships 343 only (owner, 2026-10-24: "drop 777"); every build since
-                                           # EXP-101 vetoed it on runaways and long pauses with a 2.4 dB flatter range
+voices = ["hk_voice_343"]                  # v0.0.5 ships 343 only (2026-10-24): every build after H1 had 777 vetoed on
+                                           # runaways and long pauses, with a 2.4 dB flatter range
 baseline_name = "V1"
 baseline_speaker = "hk_cantonese_speaker"  # v0.0.1's baked voice
-draws = 2                                  # 200 lines x 2 draws = 400 clips per voice (the lab's EXP-059 H)
+draws = 2                                  # 200 lines x 2 draws = 400 clips per voice, as in the lab
 expect_lines = 200
 chunk_hi = 45                              # long-prose chunk ceiling: 70 skipped whole clauses, 45 and 26 did not
 seed_salt = ""                             # the default seeds every earlier read used
 templates = "spk"                          # tone templates (tonefit) and speaker similarity: the donor's raw clips
 
 [gate]
-# The release gate, Part A (the lab's release-gate concept, codified 2026-10-19). A2 is not implemented here.
+# The release gate, Part A (docs/release-gate.md, codified 2026-10-19). A2 is not implemented here.
 primary_alpha = 0.05
 primary_tests = 2                          # Bonferroni: 1 voice x 2 ends
 veto_alpha = 0.05
@@ -195,7 +236,7 @@ skip_alpha = 0.05
 pause_s = 1.0                              # A9: an internal pause this long is a stall (2026-10-24)
 pause_alpha = 0.05
 # THE OWNER SET A7 ASIDE FOR THIS RELEASE (2026-10-22): H1's loudness range read -0.83 dB against v0.0.1, which A7
-# vetoes. The owner reads it as "likely confounded by the uniform need of no room acoustic artifact". The lab tested
+# vetoes. The owner's reading: the change of room acoustics between the two likely confounds it. The lab tested
 # that the same day and found the opposite direction: a planted room NARROWS this measure (-5.0 dB median on 120 of
 # H1's lines), so room acoustics in v0.0.1's renders would lower its range, not raise it. The waiver is the owner's
 # judgement, not a measured confound. A7 is still measured and a firing is reported as waived_vetoes; the model card
@@ -204,8 +245,180 @@ waived = ["A7_liveliness"]
 
 # ---------------------------------------------------------------------------------------------------- 8. pages
 [pages]
-bm = "BM-RECIPE-C1"                        # the registered listen this page belongs to (register it before listening)
+bm = "recipe-listen"                       # your own id for this listen (letters, digits, - and _): it names the page's
+                                           # folder and starts its answer codes. Write it down before anyone listens
 stories = []                               # text ids from eval_prose, in page order; empty = every .txt, sorted
 max_chars = 0                              # 0 = cut at paragraph ends only
 blind = true
 two_recognisers = true                     # final pages: redraw chunks both recognisers hear losing text
+
+# ---------------------------------------------------------------------------------------------------- scoring
+[score]
+# `recipe.py score`: every saved step-<N> of a phase (and its final_merged) scored AFTER training, from disk
+# (src/score_checkpoints.py). Training is never paused for it, and it refuses while a trainer process runs. The
+# trainer keeps only the newest step-<N> unless the phase is given "--keep_step_checkpoints" ([train].language_extra
+# or speaker_extra; each one is a whole model, so budget the disk: the stage prints each checkpoint's size and the
+# total before it starts). The untrained model the phase started from is scored first as the step-0 "base" row, and
+# every reading carries its difference from it. Every checkpoint renders the same lines at the same seeds through
+# GGUF, is judged by Qwen3-ASR on the release gate's script fold (OpenCC required), and gets CER and the runaway,
+# silence and skipped-text rates, each with the no-op floor beside it (one checkpoint scored twice). A copy that is
+# scored with a voice is marked custom_voice in that copy only. The rules are uncalibrated, and the measures report;
+# they never choose a checkpoint.
+phase = "lang"                             # lang: steps in the [score].bake voice; spk: steps in their own voice (the
+                                           # running mean each step saved, at row 3000 as [train].speaker_name), and the
+                                           # base row (lang final_merged) in the [score].bake voice
+lines = "eval_lines"                       # the [paths] entry holding the lines, JSONL {"digest", "text"}; this
+                                           # repository ships no text, so the lines are yours
+speaker = "hk_voice_343"                   # the voice every checkpoint renders with
+bake = { hk_voice_343 = 3000 }             # baked from [paths].voice_source into a scoring copy (never the training
+                                           # output); {} when the checkpoints already carry the speaker
+draws = 1
+floor_mode = "reseed"                      # reseed: the floor is draw-to-draw noise; repeat: same seeds (reads 0 on GGUF)
+scorer = ""                                # optional "module:function" adding measures; empty = none, nothing imported
+rules = { runaway_s_per_char = 0.6, silence_speech_s = 0.3, silence_rms = 0.003, skip_min_run = 4 }
+
+# ---------------------------------------------------------------------------------------------------- a language's own row
+[language_row]
+# The row-* stages: one row added to a finished model, and nothing else in it changed. This is v0.0.6's Mandarin row
+# (docs/rebuild-v0.0.6.md). `plan` is what trainer/languages.py reads: 2087 is a row the base left unused, and it starts as
+# a copy of the model's own `chinese`.
+plan = { names = { cmn = 2087, mandarin = 2087 }, copy = { cmn = "chinese" }, train = ["cmn"] }
+voice = "hk_voice_343"                     # who reads the clips, and whose row is in the training prompt
+key = "v0.0.6"                             # what the converted files are filed under
+min_free_mib = 9000                        # refuse to start on a card with less free memory; training peaked at 7.3 GB
+
+[language_row.lines]                       # src/row_lines.py: which sentences, from the lines [data.zhhk] selects
+order_word = "lang006-row-v1"              # any fixed word: it only settles the order and the split. Another word, another list
+shortest = 10                              # Chinese characters
+longest = 40
+same_run = 8                               # a line that shares this many characters in a row with a kept one goes
+held_out_one_in = 8
+
+[language_row.clips]                       # src/row_clips.py: how the clips are made, judged and split
+seed_word = "lang006"                      # any fixed word: a clip's seed comes from it and the sentence's id
+seconds_a_character = 0.22733              # the usual pace, measured on the base's own Chinese
+longest_line = 40
+limit_times = 3.0                          # a clip may run to this many times the longest line's usual length, then it is cut off
+longest_s = 14.8                           # memory in training follows the longest clip
+slowest = 2.0                              # times the usual pace
+fastest = 0.5
+qwen_limit = 0.05                          # the share of characters Qwen3-ASR may read otherwise
+sensevoice_limit = 0.0714286               # and SenseVoice: 1 in 14, one character of a middling line
+first = 40                                 # clips made and checked before any other
+least_kept = 0.5                           # the least share of those that must pass
+use = 640                                  # clips used, held-out ones included
+use_least = 400
+dev_least = 40
+wrong_sentence = 16                        # planted: clips held against the next one's sentence. All must go
+cut_clips = 16                             # planted: clips with their middle cut out
+cut_share = 0.2                            # how much of a clip that is
+cut_caught = 12                            # how many of the 16 must go
+cantonese_clips = 24                       # planted: the same sentences read by v0.0.5 in Cantonese
+cantonese_caught = 22                      # how many of the 24 SenseVoice must call Cantonese
+
+[language_row.train]                       # trainer/train_language_rows.py. The seed is each candidate's
+steps = 300
+batch_size = 8
+lr = 0.003
+warmup = 10
+checkpoint_every = 100
+opening_frames = 2                         # the clips are refused if the starting row finds their first two frames
+max_opening_loss = 3.0                     # this unlikely: cut clips scored 22.8, whole ones 0.47
+
+# ---------------------------------------------------------------------------------------------------- profiles
+# `python recipe.py run --profile NAME` runs every stage from data selection to the GGUF files and verifies them. A
+# [profile.NAME] lays its tables over the ones above, so it names only what differs; its pins, release, stages and
+# published tables are the profile's own (recipe.py, PROFILES). A pinned value that does not match refuses the run.
+[profile.1_7b]
+# This file's recipe on the 1.7B base: v0.0.5's training with the register filter removed from the language data.
+# Its release hashes are not recorded yet: no build of this exact recipe has been published. To rebuild v0.0.5
+# itself, check out the tag v0.0.5 (docs/rebuild-v0.0.5.md).
+
+[profile.1_7b.pins]
+base_model_revision = "fd4b254389122332181a7c3db7f27e918eec64e3"   # Qwen/Qwen3-TTS-12Hz-1.7B-Base
+datasets = { language = "Common Voice yue 22.0", zhhk = "Common Voice zh-HK 27.0, Mozilla Data Collective archive common-voice-scripted-speech-27-0-chines-26ba81db.tar.gz", speaker = "the donor's clips in Common Voice yue 22.0" }
+# sha256 of each set's selected transcripts.tsv. "record": this build establishes it (no build since the register
+# filter was dropped has measured it); copy the value from records/select.json once a build is released.
+selection_sha256 = { language = "record", zhhk = "record", speaker = "record" }
+trainer_sha256 = "b7bd9d0ced7e7c6e872e17e8009747ac4954aa4c68e640f7c5c85e68d2720d8f"   # trainer/sft_12hz_lora_mlflow.py
+runtime_pin = "16bb5afcd06311031c72a8488f8d59660dc2fb46"   # qwen3-tts.cpp, scripts/build_gguf_runtime.sh
+# The seed is [train].seed; the run refuses a profile without one.
+
+[profile.1_7b.release]
+# sha256 per file the convert stage writes, as the profile's release published them. "" = not recorded yet: verify
+# reports the file as "not recorded" and the build as unverified. Fill these from a released build's SHA256SUMS.
+"qwen-talker-recipe-h1-q8_0.gguf" = ""
+"qwen-talker-recipe-h1-q4_0.gguf" = ""
+"qwen-tokenizer-12hz-q8_0.gguf" = "7771c653aea5d26cdbf461cf00279b78e6c97af5f313da3a8cb3d2b61b837824"
+
+[profile.1_7b.stages]
+# One digest per stage's outputs, from the released build's records (verify prints them as stage_digests), so a
+# mismatch names the first stage that differs. Empty until a build of this profile is released.
+
+[profile.1_7b.published]
+# The published v0.0.5 GGUF talkers (jmtl/hk-cantonese-cc0-qwen3-tts-GGUF). `recipe.py requant-check --profile 1_7b
+# --q8 <the q8_0 file>` rebuilds the Q4_0 talker from the q8_0 file alone and compares it with q4_0.
+q8_0 = "4eb27e5a3434d15ca818814b8e4f0f1941716654afb8543866732b62f9227041"
+q4_0 = "90ab4088135cd5337aaffee4addcde5437b33bcdc3d542cda225d4908c4b762f"
+
+[profile.v0_0_6]
+# v0.0.5 with a Mandarin row: `python recipe.py run --profile v0_0_6` (docs/rebuild-v0.0.6.md).
+run = ["check", "row-start", "row-lines", "row-clips", "row-train", "row-package", "row-convert", "row-verify"]
+released = "a"                             # "a" or "b": the candidate that was released, and the only one that the
+                                           # stages make and check. Empty: they make and check both
+
+[profile.v0_0_6.pins]
+base_model_revision = "fd4b254389122332181a7c3db7f27e918eec64e3"   # Qwen/Qwen3-TTS-12Hz-1.7B-Base
+runtime_pin = "16bb5afcd06311031c72a8488f8d59660dc2fb46"           # qwen3-tts.cpp, scripts/build_gguf_runtime.sh
+base_name = "Qwen/Qwen3-TTS-12Hz-1.7B-Base"                        # as the adapter's config names it
+# The base with v0.0.5's two voice rows: exact on any machine, so row-start refuses another.
+base_voice_sha256 = "73bc093786e152b09c85cc8d5f909840bf151eef536a440209ea63aa35b47f8e"
+# The merged v0.0.5 that the rows were trained in. It is not published. v0.0.5 put together from its adapter differs from
+# it in the last bit of some weights, so this is compared and reported, never refused.
+start_sha256 = "baf60bf16a381383e003d82698205413920a70c4677c8f7a9b07048b27485426"
+sentences_sha256 = "6807e45869e348106ae1a4e6b3692ba12be420e13c11310c5c4680831f17b98f"   # what row-lines writes
+# qwen-tokenizer-12hz-q8_0.gguf as v0.0.5 published it. The row does not touch the sound codec.
+codec_sha256 = "7771c653aea5d26cdbf461cf00279b78e6c97af5f313da3a8cb3d2b61b837824"
+
+[profile.v0_0_6.pins.clips]
+made = 1032                                # the first lines of the list, one clip each
+clips_sha256 = "d7ceaf194a0c61a8c5c34d840bb2302882a0d28f79625ee097ddc270732e7875"       # over the codes of all of them
+train_sha256 = "306d2b43719f9d1abdc9df283a7af617682b152335dc33ffbb59892f2c2e5c4c"       # 557 clips
+dev_sha256 = "03675a0d8e0b1754632c4dd05fd102715b8e831b86c58fd316e0fba58a30dc04"         # 83 clips
+# Which of the 1,032 passed, one bit a clip in the order of the list: 646, and the first 640 were used. The release was
+# judged with a second reader that this recipe does not have, so its choice is written down here (src/row_clips.py).
+kept = [
+    "abce6afd5fe3de7faf7f53f52670b6bc933f0639cf95733dadeaba69de7e36be",
+    "64a96fd9d24f3bae876fdd78bf2ed31fbf39ea7b9f61fa47fb47dcbd74fbf5f6",
+    "d7560662ae836fb2efd9ff16de61ef5d8e9cf6dd3c8a79ff9bdeb99357fa0d76",
+    "f9cfa2b61cbecebec78f53e6a57b7d24daa67ec39bf6a7f3eb96ed20ed77ce7f",
+    "d7",
+]
+
+# The two candidates: the same clips and settings, another seed, and the step that each one's checks chose. `sha256` is what
+# row-verify compares. The first two files are v0.0.5's own.
+[profile.v0_0_6.candidates.a]
+seed = 1
+step = 200
+
+[profile.v0_0_6.candidates.a.sha256]
+"adapter_model.safetensors" = "b47b2c84520cad124b0bc069897b22a987b54980868ed894460c485c0f8380ac"
+"extra_tensors.safetensors" = "3b0cd690ec565becf3e22cb0f3b2fd2b27f11b741af37b8e0dc48205769dc375"
+"language_rows.safetensors" = "636d5ecf1bb9bbe7e88b0b9ecde0062f4bfe2fb620812ce20eeb6d8694bc137f"
+"adapter_config.json" = "4bae9a897d40657203973d574a97b0d5a09cfcec2104b3d63f5544489216f0be"
+row = "7e32d578fc44bdca8ca3e399370fa086259d865b0aa5e98a3f1c52e767d2a8bb"               # the row's 2,048 numbers alone
+q8_0 = "4f79ab9abdc9a1b89a117c98c6331ca274420b1ed1c03a08117c1504777f8407"
+q4_0 = "132d0566167ce5b2a9ac8244e41d86417010f2b078645e8b9499a25abbd6b011"
+
+[profile.v0_0_6.candidates.b]
+seed = 2
+step = 300
+
+[profile.v0_0_6.candidates.b.sha256]
+"adapter_model.safetensors" = "b47b2c84520cad124b0bc069897b22a987b54980868ed894460c485c0f8380ac"
+"extra_tensors.safetensors" = "3b0cd690ec565becf3e22cb0f3b2fd2b27f11b741af37b8e0dc48205769dc375"
+"language_rows.safetensors" = "3ed593f19560e3038fdac79b42c5ffb228401223859d2907d00101047ad227ad"
+"adapter_config.json" = "4bae9a897d40657203973d574a97b0d5a09cfcec2104b3d63f5544489216f0be"
+row = "4d544f358ba7dd99a300390f2302e24ccbd89799b5f77fb66465ba8e6764a8d6"
+q8_0 = "c4150e6925dd4a8312e8f542a99679495fa73708845b9ff6bf62964604e6b751"
+q4_0 = "77b3abeb9523e58efc5347f1d8d36a5df151f209facb088e62598537bc555b26"

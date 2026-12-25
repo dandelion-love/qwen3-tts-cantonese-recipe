@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="200" viewBox="0 0 800 200" role="img" aria-label="Scoring flow: saved checkpoints, fold LoRA and convert to GGUF, render your lines, Qwen3-ASR judges, summary and MLflow">
+  <title>Scoring saved checkpoints</title>
+  <defs>
+    <marker id="arrow-right" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#57606a"/>
+    </marker>
+  </defs>
+  <g font-family="sans-serif">
+    <rect x="20" y="60" width="140" height="64" rx="8" fill="#f6f8fa" stroke="#d0d7de"/>
+    <text x="90" y="88" text-anchor="middle" font-size="13" font-weight="600" fill="#24292f">Saved</text>
+    <text x="90" y="106" text-anchor="middle" font-size="13" font-weight="600" fill="#24292f">checkpoints</text>
+    <line x1="164" y1="92" x2="176" y2="92" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow-right)"/>
+    <rect x="180" y="60" width="140" height="64" rx="8" fill="#f6f8fa" stroke="#d0d7de"/>
+    <text x="250" y="88" text-anchor="middle" font-size="13" font-weight="600" fill="#24292f">Fold LoRA,</text>
+    <text x="250" y="106" text-anchor="middle" font-size="13" font-weight="600" fill="#24292f">convert to GGUF</text>
+    <line x1="324" y1="92" x2="336" y2="92" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow-right)"/>
+    <rect x="340" y="60" width="140" height="64" rx="8" fill="#f6f8fa" stroke="#d0d7de"/>
+    <text x="410" y="88" text-anchor="middle" font-size="13" font-weight="600" fill="#24292f">Render your</text>
+    <text x="410" y="106" text-anchor="middle" font-size="13" font-weight="600" fill="#24292f">lines</text>
+    <line x1="484" y1="92" x2="496" y2="92" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow-right)"/>
+    <rect x="500" y="60" width="140" height="64" rx="8" fill="#f6f8fa" stroke="#d0d7de"/>
+    <text x="570" y="88" text-anchor="middle" font-size="13" font-weight="600" fill="#24292f">Qwen3-ASR</text>
+    <text x="570" y="106" text-anchor="middle" font-size="13" font-weight="600" fill="#24292f">judges</text>
+    <line x1="644" y1="92" x2="656" y2="92" stroke="#57606a" stroke-width="1.5" marker-end="url(#arrow-right)"/>
+    <rect x="660" y="60" width="120" height="64" rx="8" fill="#f6f8fa" stroke="#d0d7de"/>
+    <text x="720" y="88" text-anchor="middle" font-size="13" font-weight="600" fill="#24292f">summary.json</text>
+    <text x="720" y="106" text-anchor="middle" font-size="13" font-weight="600" fill="#24292f">+ MLflow</text>
+    <text x="400" y="168" text-anchor="middle" font-size="13" fill="#57606a">One checkpoint is scored twice: the difference is the no-op floor.</text>
+  </g>
+</svg>

@@ -7,12 +7,12 @@ CPU only, no model, no card. Needs torch and safetensors; the CLI refusals at th
 also need the trainer's imports (mlflow, accelerate, peft, qwen_tts) and skip without
 them. CUDA is hidden from every subprocess.
 
-EVERY CHECK IS SHOWN BOTH WAYS, as in test_preference_training.py: the real code passes,
-and a broken variant -- the defect the check exists to catch -- is required to fail.
+EVERY CHECK IS SHOWN BOTH WAYS: the real code passes, and a broken variant -- the defect the check exists to
+catch -- is required to fail.
 
 Covered here:
 * the single-voice path is byte-identical to the inline code it replaced, which is held
-  below VERBATIM from sft_12hz_lora_mlflow.py at ffee791 as the reference: the running
+  below VERBATIM from the trainer before voice_bank.py as the reference: the running
   mean at every step, config.json's bytes, and model.safetensors' bytes;
 * a one-speaker multi-voice plan produces the same spk_id, row, config bytes and
   safetensors bytes as the single-voice path;
@@ -23,9 +23,10 @@ Covered here:
   speaker the map does not name, a row with no speaker_id, two ids on one name, a name
   that is not a neutral identifier;
 * an export refuses an unseen voice, a slot past the table, and a table that is absent;
-* scripts/common/verify_multispeaker_export.py passes a two-voice fixture export made by
-  these functions, and FAILS one with a row never written, one whose map names a row
-  past the table, and one checked against the wrong count;
+* the lab's export verifier, which is not shipped here (without it these cases skip),
+  passes a two-voice fixture export made by these functions, and FAILS one with a row
+  never written, one whose map names a row past the table, and one checked against the
+  wrong count;
 * the trainer itself: every bake goes through voice_bank, and the flags refuse what they
   should before any model is loaded.
 
@@ -52,15 +53,16 @@ sys.path.insert(0, str(HERE))
 import voice_bank as vb  # noqa: E402
 
 TRAINER = HERE / "sft_12hz_lora_mlflow.py"
-VERIFY = REPO / "scripts" / "common" / "verify_multispeaker_export.py"
+VERIFY = REPO / "scripts" / "verify_multispeaker_export.py"
 D = 16          # embedding width of the fixtures; the real model's is 2048
 ROWS = 3072     # codec_embedding rows, as the real talker has
 
 
 # ---------------------------------------------------------------------------------------
-# THE REFERENCE: the single-voice code as it stood in sft_12hz_lora_mlflow.py at ffee791,
-# copied verbatim apart from the globals becoming a dict and `args`/`pref` becoming
-# parameters. Equality with this is what "byte-identical" means.
+# THE REFERENCE: the single-voice code as it stood in the trainer before voice_bank.py,
+# copied verbatim apart from the globals becoming a dict, `args` becoming parameters, and
+# the branch of a training path the recipe does not ship being dropped. Equality with this
+# is what "byte-identical" means.
 # ---------------------------------------------------------------------------------------
 class LegacyMean:
     def __init__(self):
@@ -91,7 +93,7 @@ def legacy_config(config_dict, speaker_name):
     return config_dict
 
 
-def legacy_rows(state_dict, target_speaker_embedding, v_pref=None, pref=False):
+def legacy_rows(state_dict, target_speaker_embedding):
     keys_to_drop = [k for k in state_dict if k.startswith("speaker_encoder")]
     for k in keys_to_drop:
         del state_dict[k]
@@ -102,7 +104,7 @@ def legacy_rows(state_dict, target_speaker_embedding, v_pref=None, pref=False):
             break
     if codec_key:
         weight = state_dict[codec_key]
-        state_dict[codec_key][3000] = (v_pref if pref else target_speaker_embedding[0]).detach().to(weight.device).to(weight.dtype)
+        state_dict[codec_key][3000] = target_speaker_embedding[0].detach().to(weight.device).to(weight.dtype)
 
 
 # ---------------------------------------------------------------------------------------
@@ -184,14 +186,6 @@ class SingleVoiceIsByteIdentical(unittest.TestCase):
         old_cfg, old_st, _ = legacy_export("hk_cantonese_speaker", batches)
         self.assertEqual(new_cfg, old_cfg)
         self.assertEqual(new_st, old_st)
-
-    def test_preference_path_writes_v_back_identically(self):
-        v = torch.randn(D)
-        sd_new, sd_old = clone_state(base_state()), clone_state(base_state())
-        vb.bake_rows(sd_new, vb.single_plan("hk_cantonese_speaker").slots,
-                     {"hk_cantonese_speaker": v})
-        legacy_rows(sd_old, None, v_pref=v, pref=True)
-        self.assertEqual(save(sd_new), save(sd_old))
 
     def test_red_the_comparison_sees_a_one_clip_difference(self):
         batches = encoder_batches(SIZES)
@@ -318,7 +312,7 @@ class TwoSpeakers(unittest.TestCase):
                          {"hk_voice_343": False, "hk_voice_777": False})
 
     def test_red_the_first_clip_is_not_the_mean(self):
-        # The fork's pre-49b2908 method: one clip per voice.
+        # What the multi-speaker fork once did: one clip per voice.
         hand_a = torch.stack([x.float() for x in self.a]).mean(0)
         self.assertFalse(torch.allclose(self.a[0].float(), hand_a, atol=1e-6))
 
@@ -542,7 +536,7 @@ class TrainerFlagsRefuse(unittest.TestCase):
 
 
 class ResumeKeepsVoiceMeans(unittest.TestCase):
-    """PR #161 review (Codex P1): a resumed phase must bake the mean over every clip it trained on."""
+    """A resumed phase must bake the mean over every clip it trained on."""
 
     def _batches(self):
         g = torch.Generator().manual_seed(7)
@@ -610,7 +604,7 @@ class ResumeKeepsVoiceMeans(unittest.TestCase):
         src = TRAINER.read_text(encoding="utf-8")
         self.assertIn("voice_means=voice_means)", src)               # the step checkpoint passes them
         self.assertIn("vb.resume_voice_means(", src)                 # the resume restores them
-        self.assertIn("bakes=not pref and not args.keep_speaker_encoder", src)
+        self.assertIn("bakes=not args.keep_speaker_encoder", src)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

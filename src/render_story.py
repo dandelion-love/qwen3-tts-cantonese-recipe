@@ -2,18 +2,17 @@
 """Read long prose aloud on one or more GGUF voices: one continuous read per text per arm, for listening and demos.
 
 Each text file holds a title line, a blank line, and paragraphs. A paragraph is chunked at clause punctuation into
-the chunk ceiling --hi (default 45; the lab's chunk-ceiling concept) (chunking.chunk, which keeps each chunk's own closing
+the chunk ceiling --hi (default 45, see main) (chunking.chunk, which keeps each chunk's own closing
 punctuation), every chunk is rendered on every arm at the SAME seed (gguf, seeded talker sampling, sub-talker
 sampling on), edge silence is trimmed to EDGE_S, and the read is joined with a pause chosen by the punctuation that
 ended the chunk (longer after a sentence, longer still after a paragraph) and level-matched across arms.
 
-BY DEFAULT EVERY CHUNK IS THE MODEL'S FIRST DRAW, defects and all, so a listening test hears what the model does
-(owner 2026-10-19: hiding the runaways "is a pretty big miss for testing the model. We should keep those and have
-them be listenable"). Only a published demo, a consumption artefact, may pass --redraw N: a chunk whose render is a
-functional failure is then re-drawn at a new seed, at most N times -- a runaway (speech over RUNAWAY_SPC seconds per
-character) or a near-silence (under SILENT_SPC). Either way each chunk's first-draw defect and rate are reported in
-the manifest, and nothing else is cleaned. Text is never rewritten: English, numerals or anything the model reads
-badly stays as written.
+BY DEFAULT EVERY CHUNK IS THE MODEL'S FIRST DRAW, defects and all, so a listening test hears what the model does: a
+test that hides the runaways misses them (2026-10-19). Only a published demo, a consumption artefact, may pass
+--redraw N: a chunk whose render is a functional failure is then re-drawn at a new seed, at most N times -- a runaway
+(speech over RUNAWAY_SPC seconds per character) or a near-silence (under SILENT_SPC). Either way each chunk's
+first-draw defect and rate are reported in the manifest, and nothing else is cleaned. Text is never rewritten:
+English, numerals or anything the model reads badly stays as written.
 
     python render_story.py --texts DIR --out DIR --arm NAME=GGUF_DIR:SPEAKER [--arm ...]
 """
@@ -249,11 +248,11 @@ def main() -> int:
                     "--redraw is allowed for; recorded in the manifest")
     ap.add_argument("--seed-salt", default="", help="a fresh, reproducible draw of every chunk (default: the "
                     "seeds every earlier read used)")
-    # 45 since 2026-10-19 (it was 70 for a few hours, 26 before): longer chunks read better (the owner, BM-DEMO-091 at
-    # 26: it "makes the model sound worse than it is suppose to be"), but at 70 the model SKIPS whole clauses from
-    # 50-63-character chunks (EXP-090 by skipped_text.py: 3-5 chunks with a lost run against none at 26 or 45). The
-    # owner: "The quality is better with higher characters but dropped characters are no good." EXP-094 settles it.
-    ap.add_argument("--hi", type=int, default=45, help="the chunk ceiling in characters (synthesize_long.chunk's hi; 26 was the earlier band, still in the v0.0.4 model card's demo pages)")
+    # 45 since 2026-10-19 (it was 70 for a few hours, 26 before): longer chunks read better (at 26 a listener
+    # heard the model sound worse than it is), but at 70 the model SKIPS whole clauses from 50-63-character chunks
+    # (skipped_text.py: 3-5 chunks with a lost run against none at 26 or 45), and dropped text is worse than a
+    # choppier read.
+    ap.add_argument("--hi", type=int, default=45, help="the chunk ceiling in characters (chunking.chunk's hi; 26 was the earlier band, still in the v0.0.4 model card's demo pages)")
     a = ap.parse_args()
     if refusal := redraw_refusal(a.redraw, a.published_demo):
         ap.error(refusal)
