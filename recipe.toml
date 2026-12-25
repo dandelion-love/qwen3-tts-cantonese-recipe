@@ -41,6 +41,9 @@ row_start = "${ROW_START}"                 # empty: row-start puts v0.0.5 togeth
 baseline_gguf = "${BASELINE_GGUF}"         # v0.0.1 as a GGUF directory (the baseline every test compares against)
 eval_lines = "${EVAL_LINES}"               # held-out short lines, JSONL {"digest", "text"} (render, card, gate)
 eval_prose = "${EVAL_PROSE}"               # long prose: <id>.txt (title, blank line, paragraphs) + about.json (pages)
+fleurs = "${FLEURS_ROOT}"                  # google/fleurs, downloaded: people reading aloud in many languages (languages)
+language_lines = "${LANGUAGE_LINES}"       # or your own sentences with recordings, JSONL (src/language_lines.py; languages)
+base_voice_gguf = "${BASE_VOICE_GGUF}"     # the untouched base with your voice, a model file. Empty: languages makes it
 
 # ---------------------------------------------------------------------------------------------------- 1. data
 [data.language]
@@ -244,6 +247,49 @@ pause_alpha = 0.05
 # judgement, not a measured confound. A7 is still measured and a firing is reported as waived_vetoes; the model card
 # must state the measured flatness. Remove the entry to restore the veto.
 waived = ["A7_liveliness"]
+
+# ---------------------------------------------------------------------------------------------------- 7d. every language
+[languages]
+# `recipe.py languages`: does the build still speak each language that its file lists? (docs/release-gate.md)
+# WHAT A NAME MEANS IN YOUR MODEL. `chinese` is Mandarin in the base. In this recipe's voice it is Cantonese. The names of the
+# other languages, and mandarin, cmn, cantonese and yue, need no line here. A name of your own does.
+meant = { chinese = "cantonese" }
+seed_word = "lang006"                      # any fixed word: a clip's starting number comes from it and the sentence
+min_free_mib = 8000                        # refuse to start on a card with less free memory
+
+[languages.sentences]                      # src/language_lines.py: which sentences of google/fleurs
+order_word = "lang006-v1"                  # any fixed word: it only settles the order. Another word, other sentences
+person_s = [[4.0, 10.0], [3.0, 12.0], [3.0, 15.0], [3.0, 18.0]]   # seconds of a person's recording. The first pair that gives
+                                           # a language its sentences is used
+shortest = 4                               # words, or characters in a language written without spaces
+
+[languages.rule]
+# src/language_rule.py. These numbers were fixed before v0.0.6 was judged by them. The rule tries itself on made-up losses
+# before every use, and refuses numbers that let one through.
+margin = 0.05                              # the error that a language may lose and still count as kept
+confidence = 0.975                         # one-sided, at each look. Two looks pass a loss of exactly the margin in under 1 of 20
+lines = 24                                 # sentences a look
+takes = [1, 2]                             # clips of each sentence, at the first look and at the second
+people_most = 0.25                         # over this error on people's recordings, the recognisers cannot score a language
+other_over_people = 0.05                   # the model compared with has to read as well as people do, but for this much
+other_failed_most = [3, 9]                 # of its 24 clips, and of its 96
+more_failed_most = [2, 5]                  # more failed clips than the other model's: a pass allows this many
+more_failed_veto = 0.25                    # this share of the clips failing beyond the other model's is a veto
+more_failed_in_all = 5                     # a 4-bit file: more failed first clips than its 8-bit file's over all languages
+least_scored = 0.75                        # the share of sentences that a pass needs a score for
+cut_clips = 8                              # planted: clips of the base with their middle cut out
+cut_share = 0.2                            # how much of a clip that is
+cut_caught = 7                             # how many of the 8 each recogniser must read worse
+spoken_pass = 0.90                         # the share of Mandarin clips that must be heard as Mandarin for a pass (Cantonese too)
+spoken_veto = 0.50                         # at this share or under it, a veto
+reader_people = 0.95                       # the share of people's Mandarin and Cantonese that SenseVoice must name right
+reader_built = 0.90                        # and of the base's Mandarin clips and v0.0.1's Cantonese ones
+limit_times = 3.0                          # a clip may run to this many times the language's longest recording, then it is cut off
+too_long = 2.5                             # a clip failed when its speech lasts this many times a person's
+too_short = 0.4
+# A Japanese sentence with kanji that one recogniser wrote in kana alone is left out for that recogniser, when the other read
+# the clip with at most this error and at most this share of the sentence's own kana is missing.
+kana = { other_error = 0.10, own_missing = 0.10 }
 
 # ---------------------------------------------------------------------------------------------------- 8. pages
 [pages]
