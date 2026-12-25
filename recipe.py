@@ -646,6 +646,10 @@ def arms(r: Recipe) -> list[tuple[str, Path, str]]:
             if not c["talker"].is_file():
                 raise SystemExit(f"no model file at {c['talker']}: run `recipe.py {'row-convert' if 'candidates' in r.prof else 'convert'}` again")
             one_talker(r, c["folder"])
+        first = one_talker(r, r.path("baseline_gguf"))
+        for c in mine:                                  # before hours of rendering. Two files of one size are rare, so hashing is too
+            if c["talker"].stat().st_size == first.stat().st_size and sha256(c["talker"]) == sha256(first):
+                raise SystemExit(f"BASELINE_GGUF names {c['talker'].name} itself ({first}), and a file is never worse than itself. Set it to v0.0.1")
     return [(c["arm"], c["folder"], c["voice"]) for c in mine] + [(e["baseline_name"], r.path("baseline_gguf"), e["baseline_speaker"])]
 
 
@@ -742,13 +746,20 @@ def rule_of(r: Recipe, test: str) -> dict:
     return {"settings": settings, "sha256": verdicts().rule_sha(settings, *(SRC / f for f in code))}
 
 
+UNREAD = {       # what `ready` says when a test's material is not there, and the setting that names it
+    "gate": ("the held-out lines are not there, so nobody can tell whether they changed: set EVAL_LINES", "EVAL_LINES"),
+    "endings": ("the long prose is not there, so nobody can tell whether it changed: set EVAL_PROSE", "EVAL_PROSE"),
+    "listening": ("the long prose is not there, so nobody can tell whether it changed: set EVAL_PROSE", "EVAL_PROSE"),
+    "languages": ("the list of sentences in RECIPE_WORK/languages is not there or not whole, so nobody can tell whether it changed: run it again", None)}
+
+
 def material_of(r: Recipe, test: str) -> dict | None:
     """What a test reads now, as a hash, or None while it is not there."""
     if test == "languages":
-        about = r.work / "languages" / "lines.json"
-        if not about.is_file():
+        try:
+            _, a = module("language_lines").load(r.work / "languages")
+        except SystemExit:
             return None
-        a = json.loads(about.read_text(encoding="utf-8"))
         return {"what": f"{a['lines']} sentences, {a['source']['what']}", "sha256": a["sha256"]}
     if test in ("endings", "listening"):
         p = r.paths.get("eval_prose")
@@ -766,10 +777,19 @@ def short_run(r: Recipe, arm: str) -> dict:
     return run
 
 
+def not_itself(r: Recipe, arm: str) -> tuple[dict, dict]:
+    """Which files made an arm's clips and the baseline's. One file for both is refused: nothing is worse than itself."""
+    mine, first = short_run(r, arm), short_run(r, r.cfg["eval"]["baseline_name"])
+    if mine["talker_sha256"] == first["talker_sha256"]:
+        raise SystemExit(f"the clips of {arm} and of the baseline are from one file ({mine['talker']}), and a file is never worse than itself. "
+                         "Set BASELINE_GGUF to v0.0.1, move the baseline's folder in RECIPE_WORK/eval/short away and run `recipe.py render` again")
+    return mine, first
+
+
 def record_gate(r: Recipe, voice: str, dest: Path, arm: str | None = None) -> None:
     """The gate's answer in the form of every test. A1 cannot veto, so it is only in the report."""
     e, res = r.cfg["eval"], json.loads(dest.read_text(encoding="utf-8"))
-    mine, first = short_run(r, arm or voice), short_run(r, e["baseline_name"])
+    mine, first = not_itself(r, arm or voice)
     v = verdicts()
     parts = {k: {"word": v.VETO if t["vetoed"] else v.PASS, "why": "worse than v0.0.1 by the test's rule" if t["vetoed"] else "it did not veto",
                  "numbers": t} for k, t in res["tests"].items() if "vetoed" in t}
@@ -783,7 +803,7 @@ def record_gate(r: Recipe, voice: str, dest: Path, arm: str | None = None) -> No
 
 def stage_gate(r: Recipe) -> None:
     if not r.dry:                       # before anything is measured
-        [short_run(r, arm) for arm, _, _ in arms(r)]
+        [not_itself(r, c["arm"]) for c in candidates(r)]
     names = ingest_short(r)
     rules = {k: v for k, v in r.cfg["gate"].items()}
     base = r.cfg["eval"]["baseline_name"]
@@ -1027,10 +1047,13 @@ def stage_ready(r: Recipe, files: list[Path] | None = None, q8: Path | None = No
         names = rd.language_names(gb, p)
         ask, left = lc.asked(names, r.cfg["languages"]["meant"])
         voices = gb._gguf_values(p, {key}).get(key, []) or t["voices"]
+        if not t["made_from"] and gb._gguf_values(p, {gb.TENSOR_TYPES})[gb.TENSOR_TYPES] & gb.UNDER_8_BITS:
+            raise SystemExit(f"{p.name} is a smaller file, made from an 8-bit one, and it has to be tested against that. Name the 8-bit file with --q8")
         eight = sums.get(t["made_from"]) or (sha256(Path(t["made_from"])) if t["made_from"] else None)
         out.append({"file": t["file"], "name": p.name, "sha256": sums[t["talker"]], "voices": sorted(voices, key=lambda x: (x not in t["voices"], x)),
                     "judged": t["voices"], "eight": eight, "languages": sorted({*ask, *left})})
-    now = {x: {"rule": rule_of(r, x)["sha256"], "material": (material_of(r, x) or {}).get("sha256")} for x in rd.TESTS}
+    now = {x: {"rule": rule_of(r, x)["sha256"], "material": (material_of(r, x) or {}).get("sha256"), "unread": UNREAD[x][0], "set": UNREAD[x][1]}
+           for x in rd.TESTS}
     rows = rd.table(out, v.read_all(r.work / "records"), now, decided)
     short = {c["arm"]: r.work / "eval" / "short" / c["arm"] / "run.json" for c in candidates(r)}
     rendered = {json.loads(p.read_text(encoding="utf-8")).get("talker_sha256") for p in short.values() if p.is_file()}

@@ -32,15 +32,16 @@ VOICE, RATE = "hk_voice_343", 8000
 NAMES = {"chinese": 1, "english": 2, "mandarin": 3}
 
 
-def talker(path: Path, voices=(VOICE,), names=NAMES, word: str = "") -> Path:
-    """The head of a model file, with its voices and languages and nothing else."""
+def talker(path: Path, voices=(VOICE,), names=NAMES, word: str = "", types=(8,)) -> Path:
+    """The head of a model file, with its voices, its languages and the ggml type of each tensor (8 is 8-bit, 2 is 4-bit)."""
     text = lambda s: struct.pack("<Q", len(s.encode())) + s.encode()  # noqa: E731
     kv = [("general.name", 8, text(word)),
           ("qwen3-tts.codec.speaker_names", 9, struct.pack("<IQ", 8, len(voices)) + b"".join(map(text, voices))),
           (recipe.module("gguf_backend")._LANG_NAMES_KEY, 9, struct.pack("<IQ", 8, len(names)) + b"".join(map(text, names))),
           (recipe.module("gguf_backend")._LANG_ROWS_KEY, 9, struct.pack("<IQ", 5, len(names)) + b"".join(struct.pack("<i", x) for x in names.values()))]
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(b"GGUF" + struct.pack("<IQQ", 3, 0, len(kv)) + b"".join(text(k) + struct.pack("<I", t) + v for k, t, v in kv))
+    path.write_bytes(b"GGUF" + struct.pack("<IQQ", 3, len(types), len(kv)) + b"".join(text(k) + struct.pack("<I", t) + v for k, t, v in kv)
+                     + b"".join(text(f"blk.{i}.weight") + struct.pack("<IQQIQ", 2, 32, 4, t, 64 * i) for i, t in enumerate(types)))
     return path
 
 
@@ -62,7 +63,7 @@ class Case(unittest.TestCase):
 
     def files(self, **k):
         talker(self.eight, word="eight", **k)
-        talker(self.four, word="four", **k)
+        talker(self.four, word="four", types=(8, 2), **k)
 
     def quiet(self, f, *a, **k):
         out = io.StringIO()
@@ -132,25 +133,66 @@ class Folders(Case):
         self.assertIn(f"{VOICE}-q4_0={self.four.parent}:{VOICE}", seen[-1])
 
 
+    def test_a_baseline_that_is_the_build_itself(self):
+        self.files()
+        self.r.paths["baseline_gguf"] = str(self.eight.parent)
+        self.refused("names qwen-talker-recipe-h1-q8_0.gguf itself", recipe.arms, self.r)
+        self.refused("names qwen-talker-recipe-h1-q8_0.gguf itself", recipe.stage_render, self.r)
+
+    def short(self, **sha):
+        for arm, x in sha.items():
+            p = self.r.work / "eval/short" / arm.replace("four", f"{VOICE}-q4_0").replace("eight", VOICE) / "run.json"
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(json.dumps({"talker": f"{arm}.gguf", "talker_sha256": x * 64, "lines_sha256": "b" * 64}), encoding="utf-8")
+
+    def test_the_gate_refuses_clips_of_one_file_on_both_sides(self):
+        self.files()
+        measured = mock.patch.object(recipe, "ingest_short", side_effect=AssertionError("nothing may be measured"))
+        for same in ("eight", "four"):
+            self.short(**{"eight": "a", "four": "c", "V1": "f", same: "f"})
+            with self.subTest(same=same), measured:
+                self.refused("are from one file", recipe.stage_gate, self.r)
+        self.refused("are from one file", recipe.record_gate, self.r, VOICE, self.dest(), f"{VOICE}-q4_0")
+
+    def dest(self):
+        p = self.tmp / "gate.json"
+        p.write_text(json.dumps({"tests": {"A4_cer": {"vetoed": False}}}), encoding="utf-8")
+        return p
+
+    def test_the_short_clips_name_the_file_that_made_them(self):
+        """render_short.py itself writes run.json, here with nothing to render."""
+        self.files()
+        lines = self.tmp / "lines.jsonl"
+        lines.write_text('{"digest": "a", "text": "x"}\n', encoding="utf-8")
+        for arm, folder, voice in recipe.arms(self.r):
+            self.quiet(render_short.render, arm, folder, lines, self.r.work / "eval/short", 0, voice, 1)
+            self.assertEqual(recipe.short_run(self.r, arm)["talker_sha256"], recipe.sha256(render_short.talker(folder)))
+        self.quiet(recipe.record_gate, self.r, VOICE, self.dest(), f"{VOICE}-q4_0")
+        x, = verdicts.read_all(self.r.work / "records")
+        self.assertEqual((x["file"]["sha256"], x["material"]["sha256"]), (recipe.sha256(self.four), recipe.sha256(lines)))
+
+
 # ------------------------------------------------------------------------------------------------------------ the table
 class Table(Case):
     """Records are written as the tests write them, and `recipe.py ready` itself reads them."""
+    real = staticmethod(recipe.material_of)
 
     def setUp(self):
         super().setUp()
         self.files()
         self.material = {"gate": "a" * 64, "endings": "b" * 64, "listening": "b" * 64, "languages": "c" * 64}
-        m = mock.patch.object(recipe, "material_of", lambda r, test: {"what": "x", "sha256": self.material[test]})
+        m = mock.patch.object(recipe, "material_of", lambda r, test: self.material[test] and {"what": "x", "sha256": self.material[test]})
         m.start()
         self.addCleanup(m.stop)
 
-    def record(self, test, file, voice=VOICE, words=None, set_aside=None, eight=None):
-        parts = words or ({"english": "pass", "mandarin": "pass", "cantonese": "pass"} if test == "languages" else {ready.DECISION: "pass"} if test == "listening" else {"x": "pass"})
+    def record(self, test, file, voice=VOICE, words=None, set_aside=None, eight=None, against=()):
+        parts = words or ({"english": "pass", "mandarin": "pass", "cantonese": "pass"} if test == "languages" else {ready.DECISION: "pass", ready.SAME: "pass"} if test == "listening" else {"x": "pass"})
         if test == "languages" and not words:
             parts = {x: "pass" for x in self.needed(file)}
         verdicts.write(self.r.work / "records", test=test, file={"name": file.name, "sha256": recipe.sha256(file)}, voice=voice, languages=[], report="r", recipe_commit="c",
                        parts={k: {"word": w, "why": "because", "numbers": {}} for k, w in parts.items()}, set_aside=set_aside, material={"what": "x", "sha256": self.material[test]},
-                       rule=recipe.rule_of(self.r, test), against=[{"what": "its 8-bit file", "name": "n", "sha256": eight, "voice": voice}] if eight else [])
+                       rule=recipe.rule_of(self.r, test), against=[{"what": "its 8-bit file", "name": "n", "sha256": eight, "voice": voice}] if eight else
+                       [{"what": w, "name": "n", "sha256": s, "voice": voice} for w, s in against])
 
     def needed(self, file):
         import language_check as lc
@@ -161,7 +203,7 @@ class Table(Case):
         for f in files or (self.eight, self.four):
             for t in ready.TESTS:
                 if t not in but:
-                    self.record(t, f, eight=recipe.sha256(self.eight) if f == self.four and t == "endings" else None)
+                    self.record(t, f, eight=recipe.sha256(self.eight) if f == self.four and t in ("endings", "languages") else None)
 
     def rows(self):
         x = json.loads((self.r.work / "records/ready.json").read_text(encoding="utf-8"))
@@ -199,7 +241,67 @@ class Table(Case):
         self.all()
         talker(self.eight, word="eight, built again")
         self.all(self.eight)
-        self.not_ready((("4", VOICE, "endings"), "stale"))
+        self.not_ready((("4", VOICE, "endings"), "stale"), (("4", VOICE, "languages"), "stale"))
+
+    def test_a_4_bit_file_that_was_asked_again_without_its_8_bit_file(self):
+        self.all()
+        first = [("v0.0.1", recipe.sha256(self.tmp / "first/qwen-talker-first.gguf"))]
+        for t in ("endings", "languages"):
+            self.record(t, self.four, words={x: "veto" for x in self.needed(self.four)}, eight=recipe.sha256(self.eight))
+            self.record(t, self.four, against=first)
+        said = self.not_ready((("4", VOICE, "endings"), "stale"), (("4", VOICE, "languages"), "stale"))
+        self.assertEqual(said.count("it was not compared with its 8-bit file: run it with --q8"), 2)
+        # and when it passes with it, the table still says what came before
+        for t in ("endings", "languages"):
+            self.record(t, self.four, eight=recipe.sha256(self.eight))
+        said = self.quiet(recipe.stage_ready, self.r)
+        self.assertEqual(len(re.findall(r"this test rejected this very file before, on \d{4}-\d\d-\d\d, compared with its 8-bit file", said)), 2)
+        self.assertEqual([k for k, r in self.rows().items() if any("rejected" in n for n in r["notes"])], [("4", VOICE, "endings"), ("4", VOICE, "languages")])
+
+    def test_a_4_bit_file_that_is_named_without_its_8_bit_file(self):
+        self.all()
+        self.refused("Name the 8-bit file with --q8", recipe.stage_ready, self.r, [self.eight, self.four])
+        self.refused("Name the 8-bit file with --q8", recipe.stage_ready, self.r, [self.four], self.four)
+        self.assertIn("READY", self.quiet(recipe.stage_ready, self.r, [self.eight, self.four], self.eight))
+
+    def test_a_file_that_was_compared_with_itself(self):
+        for test in ("gate", "endings", "languages", "listening"):
+            with self.subTest(test=test):
+                self.all()
+                self.record(test, self.eight, against=[("v0.0.1", recipe.sha256(self.eight))])
+                said = self.not_ready((("8", VOICE, test), "not shown"))
+                self.assertIn("it was compared with itself: v0.0.1 was this very file. Set BASELINE_GGUF to v0.0.1", said)
+
+    def test_material_that_nobody_can_read_any_more(self):
+        """The real material_of: one path after another is taken away."""
+        self.r.paths.update(eval_lines=str(self.tmp / "lines.jsonl"))
+        (self.tmp / "lines.jsonl").write_text("{}\n", encoding="utf-8")
+        (self.tmp / "prose").mkdir()
+        (self.tmp / "prose/1.txt").write_text("title\n\nx\n", encoding="utf-8")
+        folder, one = self.r.work / "languages", [{"id": "x", "language": "english", "look": 1, "text": "y", "person_sha256": "p"}]
+        folder.mkdir(parents=True)
+        ll = recipe.module("language_lines")
+        (folder / "lines.jsonl").write_text(json.dumps(one[0]) + "\n", encoding="utf-8")
+        about = json.dumps({"lines": 1, "source": {"what": "x"}, "sha256": ll.material(one)})
+        with mock.patch.object(recipe, "material_of", self.real):
+            (folder / "lines.json").write_text(about, encoding="utf-8")
+            self.material = {t: recipe.material_of(self.r, t)["sha256"] for t in ready.TESTS}
+            self.all()
+            self.assertIn("READY", self.quiet(recipe.stage_ready, self.r))
+            for path, name, tests in (("eval_lines", "EVAL_LINES", ["gate"]), ("eval_prose", "EVAL_PROSE", ["endings", "listening"])):
+                for gone in ("", str(self.tmp / "nowhere")):
+                    with self.subTest(path=path, gone=gone), mock.patch.dict(self.r.paths, {path: gone}):
+                        said = self.not_ready(*(((f, VOICE, t), "stale") for f in "84" for t in tests))
+                        self.assertIn(f"so nobody can tell whether {'they' if tests == ['gate'] else 'it'} changed: set {name}", said)
+                        self.assertEqual(re.findall(r"^  \d+\. (?:.*?recipe\.py )?(\S+)", said, re.M), ["Set", "ready"])
+            for broken in (None, "{", about.replace(ll.material(one), "0" * 64)):
+                with self.subTest(broken=broken):
+                    (folder / "lines.json").unlink()
+                    if broken:
+                        (folder / "lines.json").write_text(broken, encoding="utf-8")
+                    said = self.not_ready(*(((f, VOICE, "languages"), "stale") for f in "84"))
+                    self.assertRegex(said, r"1\. \S+ recipe\.py languages")
+                    (folder / "lines.json").write_text(about, encoding="utf-8")
 
     def test_another_rule_or_material(self):
         self.all()
@@ -217,7 +319,7 @@ class Table(Case):
     def test_a_language_with_no_result(self):
         self.all(but=("languages",))
         self.record("languages", self.eight)
-        self.record("languages", self.four, words={x: "pass" for x in self.needed(self.four) if x != "english"})
+        self.record("languages", self.four, words={x: "pass" for x in self.needed(self.four) if x != "english"}, eight=recipe.sha256(self.eight))
         said = self.not_ready((("4", VOICE, "languages"), "missing"))
         self.assertIn("english: the file lists it and it has no result", said)
 
@@ -235,19 +337,19 @@ class Table(Case):
     def test_the_owner_has_not_decided(self):
         self.all(but=("listening",))
         for f in (self.eight, self.four):
-            self.record("listening", f, words={ready.DECISION: "not shown", "the answers": "pass"})
+            self.record("listening", f, words={ready.DECISION: "not shown", "the answers": "pass", ready.SAME: "pass"})
         said = self.not_ready(*(((f, VOICE, "listening"), "not shown") for f in "84"))
         self.assertEqual(re.findall(r"^  \d+\. .*?recipe\.py (\S+)", said, re.M), ["listened", "ready"])
 
     def aside(self, **k):
-        self.r.cfg["set_aside"] = [{"test": "gate", "part": "A7_liveliness", "files": [recipe.sha256(self.eight)], "reason": "The room was another one.", **k}]
+        self.r.cfg["set_aside"] = [{"test": "gate", "part": "A7_liveliness", "voice": VOICE, "files": [recipe.sha256(self.eight)], "reason": "The room was another one.", **k}]
 
     def test_a_part_that_was_set_aside_without_a_reason(self):
         self.all(but=("gate",))
         self.record("gate", self.four)
         self.record("gate", self.eight, words={"A7_liveliness": "veto", "A4_cer": "pass"}, set_aside={"A7_liveliness": None})
         self.not_ready((("8", VOICE, "gate"), "rejected"))
-        for nothing in ("", "  "):
+        for nothing in ("", "  ", ".", "ok"):
             self.aside(reason=nothing)
             self.assertIn("without a reason", self.not_ready((("8", VOICE, "gate"), "rejected")))
         self.aside()
@@ -267,12 +369,30 @@ class Table(Case):
                 self.not_ready((("8", VOICE, "gate"), "rejected"))
 
     def test_a_whole_test_set_aside_is_no_pass(self):
-        self.all(but=("listening",))
+        self.all(but=("listening", "gate"))
         self.record("listening", self.eight)
-        self.r.cfg["set_aside"] = [{"test": ["listening", "gate"], "files": [recipe.sha256(self.four)[:12]], "reason": "It is not published."}]
+        self.record("gate", self.eight)
+        self.record("gate", self.four, words={"A4_cer": "veto", "A7_liveliness": "veto", "A5_tone": "pass", "A6_runaways": "not shown"})
+        self.r.cfg["set_aside"] = [{"test": ["listening", "gate"], "part": "*", "voice": "*", "files": [recipe.sha256(self.four)[:12]], "reason": "It is not published."}]
         said = self.quiet(recipe.stage_ready, self.r)
         self.assertEqual(self.rows()["4", VOICE, "listening"]["result"], "set aside")
         self.assertIn("Reason: It is not published.", said)
+        self.assertIn("its own result: veto; rejected: A4_cer, A7_liveliness; not shown: A6_runaways", said)
+        self.assertIn("nobody made this test on this file", said)
+
+    def test_a_forgotten_line_sets_nothing_aside(self):
+        self.all()
+        for key in ("part", "voice"):
+            self.aside()
+            del self.r.cfg["set_aside"][0][key]
+            self.refused(f'does not say which {key}. Name it, or write {key} = "*"', recipe.stage_ready, self.r)
+
+    def test_a_page_without_same_clip_cards_says_so(self):
+        self.all()
+        self.assertNotIn("same-clip", self.quiet(recipe.stage_ready, self.r))
+        self.record("listening", self.eight, words={ready.DECISION: "pass", "the answers": "pass"})
+        self.assertIn("the page had no same-clip cards", self.quiet(recipe.stage_ready, self.r))
+        self.assertEqual((ready.DECISION, ready.SAME), (listened.DECISION, listened.SAME))
 
     def test_an_entry_that_cannot_be_read_is_refused(self):
         for bad, what in (({"files": []}, "needs files"), ({"files": ["*"]}, "needs files"), ({"test": "tone"}, "needs test"), ({"who": "me"}, "unknown keys")):
@@ -385,6 +505,10 @@ class Pages(Case):
         got = records()
         self.assertEqual((got[self.eight.name]["word"], got[self.four.name]["word"]), ("pass", "veto"))
         self.assertEqual(verdicts.stale(got[self.eight.name], recipe.sha256(self.eight), recipe.rule_of(r, "listening")["sha256"], recipe.material_of(r, "listening")["sha256"]), [])
+        # the owner decided about those answers, and not about the ones that come later
+        self.quiet(recipe.stage_listened, r, self.code(key, other="b"), [], [], None)
+        got = records()
+        self.assertEqual({got[n]["parts"][listened.DECISION]["word"] for n in got}, {"not shown"})
         # a listener who hears differences between equal clips has shown nothing, whatever the owner says
         self.quiet(recipe.stage_listened, r, self.code(key, same="b"), [VOICE], [], "I compared them.")
         got = records()[self.eight.name]

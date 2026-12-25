@@ -255,7 +255,8 @@ waived = ["A7_liveliness"]
 # WHAT A NAME MEANS IN YOUR MODEL. `chinese` is Mandarin in the base. In this recipe's voice it is Cantonese. The names of the
 # other languages, and mandarin, cmn, cantonese and yue, need no line here. A name of your own does.
 meant = { chinese = "cantonese" }
-seed_word = "lang006"                      # any fixed word: a clip's starting number comes from it and the sentence
+seed_word = "lang006"                      # any fixed word: a clip's starting number comes from it and the sentence. This one and
+                                           # order_word below are those behind the table in docs/release-gate.md
 min_free_mib = 8000                        # refuse to start on a card with less free memory
 
 [languages.sentences]                      # src/language_lines.py: which sentences of google/fleurs
@@ -334,8 +335,9 @@ answered_least = 0.9                       # the share of cards that must be ans
 # `recipe.py ready` refuses a build while a test is missing, stale, not shown or rejected. THE OWNER OF THE RELEASE may set a test
 # aside, and nobody else. `ready` then shows the reason in place of a result. It never shows a pass. Each entry has:
 #   test    "gate", "endings", "languages" or "listening", or a list of them
-#   part    one part of the test, by the name that `ready` prints. Leave it out for the whole test
-#   voice   the voice. Leave it out for every voice in the file
+#   part    one part of the test, by the name that `ready` prints, or "*" for the whole test. It has to be written: a forgotten
+#           line must not set a whole test aside
+#   voice   the voice, or "*" for every voice in the file. It has to be written too
 #   files   the sha256 of each file it was decided for (at least the first 12 digits). A new build needs a new decision
 #   reason  why, in a sentence that you would put on the model page
 [[set_aside]]
