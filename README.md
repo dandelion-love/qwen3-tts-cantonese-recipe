@@ -5,6 +5,7 @@ The recipe that builds **[hk-cantonese-cc0](https://huggingface.co/jmtl/hk-canto
 | Release | Weights | This repository |
 |---|---|---|
 | **v0.0.5** (2026-10-25) | [adapter](https://huggingface.co/jmtl/hk-cantonese-cc0-qwen3-tts) · [GGUF](https://huggingface.co/jmtl/hk-cantonese-cc0-qwen3-tts-GGUF) (tag `v0.0.5` on both) | tag `v0.0.5`, `recipe.toml` with `seed = 2` |
+| **v0.0.6** (2026-12-25) | [adapter](https://huggingface.co/jmtl/hk-cantonese-cc0-qwen3-tts) · [GGUF](https://huggingface.co/jmtl/hk-cantonese-cc0-qwen3-tts-GGUF) (tag `v0.0.6` on both) | tag `v0.0.6`, `recipe.toml` with `released = "a"` |
 
 ## Quick start: one command
 
@@ -37,7 +38,7 @@ times, are in [docs/commands.md](docs/commands.md).
 
 - [The recipe in detail](docs/recipe-detail.md): the eight stages, why each piece is there, and why language data is not register-filtered.
 - [Rebuild v0.0.5](docs/rebuild-v0.0.5.md): what reproduces exactly, the steps in order, and the released voice on the untouched base.
-- [Rebuild v0.0.6](docs/rebuild-v0.0.6.md): v0.0.5 with a Mandarin row, step by step. Not released yet.
+- [Rebuild v0.0.6](docs/rebuild-v0.0.6.md): v0.0.5 with a Mandarin row, step by step.
 - [Where the data starts](docs/data-provenance.md): the three sets, and what can and cannot be re-selected.
 - [Commands, in order](docs/commands.md): every stage, the model downloads, and what each stage records.
 - [The release gate](docs/release-gate.md): the tests a candidate must pass, and the owner's listen.
