@@ -67,6 +67,30 @@ def segments(chunks: list[dict], max_chars: int) -> list[list[int]]:
     return out
 
 
+def same_clips(trials: list[dict], flat: list[bytes], labels: list[str], n: int, word: str) -> None:
+    """Turn n cards, drawn from the shorter half of the page and not two in a row where that can be, into cards with one clip on every side."""
+    import random
+    if len(trials) < 3 * n:
+        raise SystemExit(f"--same-clip {n} on a page of {len(trials)} cards leaves too few to compare: {3 * n} cards are needed ([pages].same_clip)")
+    draw = random.Random(word)
+    short = sorted(range(len(trials)), key=lambda i: (trials[i]["cjk_len"], i))[:max(2 * n, len(trials) // 2)]
+    draw.shuffle(short)
+    apart = []
+    for i in short:
+        if all(abs(i - j) > 1 for j in apart):
+            apart.append(i)
+    for i in (apart + [i for i in short if i not in apart])[:n]:
+        t, k = trials[i], draw.randrange(len(labels))
+        arm, clip = t[labels[k]], flat[i * len(labels) + k]
+        t.update({"kind": "same", **dict.fromkeys(labels, arm), "sha256": dict.fromkeys(labels, bab.sha(clip)), "defects": {arm: t["defects"][arm]}})
+        flat[i * len(labels):(i + 1) * len(labels)] = [clip] * len(labels)
+
+
+def endings_material(folder: Path) -> dict:
+    from endings import material
+    return material(folder)
+
+
 def main() -> int:
     import render_story as rs
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
@@ -94,7 +118,12 @@ def main() -> int:
                     "pressed, not derived)")
     ap.add_argument("--blind", action="store_true", help="with --by-paragraph: the voices are shuffled across A, B, C "
                     "on every part (seeded by the page id and part, recorded in the key) and never named on the page")
+    ap.add_argument("--same-clip", type=int, default=0, help="with --blind: so many cards play one clip on every side. Such a card "
+                    "takes the place of a short part, so no text is heard twice. The key marks it, and build_ab_page.parse_code counts "
+                    "how many were called different")
     a = ap.parse_args()
+    if a.same_clip and not a.blind:
+        raise SystemExit("--same-clip needs --blind")
     if (a.out / "page.html").exists() or (a.out / "key.json").exists():
         raise SystemExit(f"{a.out} already holds a page or key; a built page is not overwritten")
     man = json.loads((a.renders / "manifest.json").read_text(encoding="utf-8"))
@@ -181,6 +210,8 @@ def main() -> int:
             ("How it was judged", ab.get("grade", "") + "\n\n" + about.get("_rubric", "")),
             ("How these texts were written", about.get("_process", "")),
             ("Voices on this page", "\n\n".join(f"{l}: {d}" for l, _, d in slots))]})
+    if a.same_clip:
+        same_clips(key_trials, flat, labels, a.same_clip, f"{a.bm}-{a.page}-same")
     if a.no_viz:
         contours = [{"t": [], "f": []} for _ in flat]
     else:
@@ -201,7 +232,7 @@ def main() -> int:
                 else ". ")
              + ("<b>Rate every voice 1-5 with the number keys while it plays</b> (1 not Cantonese-like, 3 "
                 "acceptable, 5 native): the next voice starts, and when all are rated the best is picked for you "
-                "and the next part begins. A borderline word or an odd sentence is a lower number, not a mark; mark "
+                "and the next part is shown. <b>It stays silent until you press Space</b>, or a letter. A borderline word or an odd sentence is a lower number, not a mark; mark "
                 "only clear mispronunciations. The answer buttons still override the pick. " if not a.no_ratings else "")
              + ("A notes box under each part, and one for the whole page, takes anything the buttons and marks "
                 "cannot say. " if not a.no_notes else "")
@@ -232,6 +263,8 @@ def main() -> int:
                   "t": a.preset_label}
         intro = ("DEMO: this page opens with " + a.preset_label + ", shown in red under each voice and in the answer "
                  "buttons. You can change them; your own choices are kept in your browser. " + intro)
+    if a.same_clip:
+        intro += f" <b>{a.same_clip} of the {len(key_trials)} cards play one clip on every side</b>, so \"Same\" can be the right answer."
     page = bab.build_html(session, a.title, a.title, intro, "Which voice reads this best?", options, trials,
                           [bab.uri(b) for b in flat], [0.0] * len(flat), contours, cal, True, "Text",
                           "every clip on this page", texts=texts, marks=True, about=about_rows, show_text=False,
@@ -241,6 +274,9 @@ def main() -> int:
     key = {"preset": preset, "bm": session, "registration": a.bm, "page": a.page, "version": 2, "labelled": None if a.blind else who, "blind": a.blind, "slots": {l: {"arm": arm, "name": d} for l, arm, d in slots},
            "marks": True, "marks_grammar": bab.MARK_GRAMMAR, "renders_manifest_sha256": bab.sha(
                (a.renders / "manifest.json").read_bytes()),
+           "files": {arm: {"name": m["talker"], "sha256": m["talker_sha256"], "speaker": m["speaker"]} for _, arm, _ in slots
+                     if "talker_sha256" in (m := man["arms"][arm])},
+           "texts_sha256": endings_material(a.texts)["sha256"],
            "groups": [{"name": "", "question": "Which voice reads this best?", "answers": [c for c, _ in options],
                        "labels": dict(options), "sides": sides}],
            "code_grammar": bab.CODE_GRAMMAR, "trials": key_trials, "max_redraw": man["rule"].get("max_redraw", 4), "skip_redrawn": {arm: {sid: [c["i"] for c in st["chunks"] if c.get("skip_redraws")]
@@ -259,7 +295,7 @@ def main() -> int:
     r = bab.parse_code(code, key)
     assert a.no_ratings or r["rows"][0]["ratings"] == {l: j + 3 for j, l in enumerate(labels)}, "ratings do not round-trip"
     assert a.no_notes or (r["rows"][0]["note"] == "a, b|c" and r["note_all"] == "全頁"), "notes do not round-trip"
-    assert r["answered"] == nt and all(row["marks_by_arm"][key_trials[i]["A"]] == [0]
+    assert r["answered"] == nt and all(row["called_different"] if key_trials[i].get("kind") == "same" else row["marks_by_arm"][key_trials[i]["A"]] == [0]
                                              and row["arms"] == [key_trials[i]["C" if n == 3 else "A"]]
                                              for i, row in enumerate(r["rows"]))
     a.out.mkdir(parents=True, exist_ok=True)
