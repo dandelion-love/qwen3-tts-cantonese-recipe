@@ -151,6 +151,7 @@ def asked(names: dict[str, int], meant: dict[str, str]) -> tuple[dict[str, str],
 class Machine:
     """What needs the models. Each part runs in a process of its own, so that the card is free again after it. The tests put a
     stand-in here."""
+    program, floor = Path(__file__).resolve(), "[languages].min_free_mib"
 
     def __init__(self, out: Path, device: str = "cuda:0", min_free_mib: int = 0):
         self.out, self.device, self.min_free_mib = out, device, min_free_mib
@@ -177,8 +178,8 @@ class Machine:
         env = {**os.environ, "CUDA_VISIBLE_DEVICES": ""} if hidden else None
         if not hidden:                                  # only a part that uses the card asks for it: scoring again needs none
             from card_memory import check_floor
-            check_floor(self.min_free_mib, "[languages].min_free_mib")
-        if rc := subprocess.run([sys.executable, str(Path(__file__).resolve()), part, str(f)], env=env).returncode:
+            check_floor(self.min_free_mib, self.floor)
+        if rc := subprocess.run([sys.executable, str(self.program), part, str(f)], env=env).returncode:
             raise SystemExit(f"{part} stopped with exit {rc}; the same command goes on from here")
 
     def render(self, model: dict, jobs: list[dict]) -> None:

@@ -174,7 +174,9 @@ def punctuation_pause(punct: str, pauses: dict, fallback: float) -> float:
 
 
 def render_arm(name: str, gguf: Path, speaker: str, stories: dict, out: Path, redraw: int = 0,
-               salt: str = "") -> dict:
+               salt: str = "", cap: int | None = None) -> dict:
+    """cap: the most codec frames a clip may have (endings.py). With it, a clip in which the model says nothing is a silent
+    clip and not the end of the run."""
     import gguf_backend as gb
     from audio_trim import trim_edges
     m = gb.GGUFModel(gguf, gguf.name, max_edge_s=None)
@@ -190,9 +192,15 @@ def render_arm(name: str, gguf: Path, speaker: str, stories: dict, out: Path, re
                         ws, sr = m.generate_voice_design(text=[c["text"]], instruct=speaker[len("instruct:"):],
                                                          language="chinese", do_sample=False, seed=seed)
                     else:
-                        ws, sr = m.generate_custom_voice(text=[c["text"]], speaker=speaker, language="chinese",
-                                                         do_sample=False, seed=seed)
+                        try:
+                            ws, sr = m.generate_custom_voice(text=[c["text"]], speaker=speaker, language="chinese", do_sample=False,
+                                                             seed=seed, **({"max_new_tokens": cap} if cap else {}))
+                        except RuntimeError as e:
+                            if not cap or "No speech codes generated" not in str(e):
+                                raise
+                            m._no_serve, ws, sr = False, [np.zeros(480, dtype="float32")], 24000     # the resident renderer is fine
                     y = np.asarray(ws[0], dtype="float32")
+                    raw_s = round(len(y) / sr, 3)
                     bad, spc = judge(y, sr, c["text"])
                     if k == 0:
                         first, first_spc = bad, spc
@@ -201,7 +209,7 @@ def render_arm(name: str, gguf: Path, speaker: str, stories: dict, out: Path, re
                 y, _ = trim_edges(y, sr, max_edge_s=EDGE_S)
                 clips.append((np.asarray(y, dtype="float32"), sr, c))
                 rows.append({"i": i, "text": c["text"], "seed": seed, "redraws": k, "first_draw_defect": first,
-                             "final_defect": bad, "s_per_char": spc,
+                             "final_defect": bad, "s_per_char": spc, "raw_s": raw_s,
                              "first_s_per_char": first_spc,
                              "kept": "first draw" if k == 0 else "a clean redraw" if bad is None else "the last draw: every redraw was defective"})
             sr = clips[0][1]
@@ -275,7 +283,8 @@ def main() -> int:
         speaker = ("instruct:" + speaker) if ":instruct:" in rest else speaker
         gguf = Path(gguf).expanduser()
         rec = render_arm(name, gguf, speaker, stories, a.out, a.redraw, a.seed_salt)
-        arm = {"gguf": str(gguf), "speaker": speaker, "stories": {}}
+        made_by = {"talker": t.name, "talker_sha256": _sha256(t)} if (t := next(gguf.glob("qwen-talker-*.gguf"), None)) else {}
+        arm = {"gguf": str(gguf), **made_by, "speaker": speaker, "stories": {}}
         for sid, r in rec.items():
             f = a.out / name / f"{sid}.flac"
             f.parent.mkdir(parents=True, exist_ok=True)
