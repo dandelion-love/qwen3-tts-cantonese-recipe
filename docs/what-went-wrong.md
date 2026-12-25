@@ -35,7 +35,7 @@ The most costly mistake comes first. "The base" is Qwen's public model, before o
 - **How we found out.** We read the results clip by clip, after every language had passed.
 - **Why we missed it.** One lost ending hardly moves an average, and the gate counts skipped text only from four characters up.
 - **What fixed it.** Nothing yet. The likely cause is short training clips: half are under 4.1 seconds, and 48 of about 62,600 are over 12. We have not tested that.
-- **In your build:** keep a piece under about 10 seconds, or 35 Cantonese characters with punctuation. Set `chunk_hi = 35` under `[eval]` in `recipe.toml`, or give `src/render_story.py` `--hi 35`. This lowers the risk only. `recipe.py card` counts all dropped characters together, and nothing here counts lost endings by themselves, so listen to the ends of your longest pieces.
+- **In your build:** keep a piece under about 10 seconds, or 35 Cantonese characters with punctuation. Set `chunk_hi = 35` under `[eval]` in `recipe.toml`, or give `src/render_story.py` `--hi 35`. This lowers the risk only. Run `recipe.py endings` too. It counts lost endings by themselves, and [rejects a file that loses more of them](release-gate.md#lost-endings) than the one it is compared with. It reads Cantonese only, so listen to the ends of your longest pieces in other languages.
 
 ## The 4-bit file came out too early
 
@@ -43,7 +43,7 @@ The most costly mistake comes first. "The base" is Qwen's public model, before o
 - **How we found out.** We tested both files on long pieces and in ten languages.
 - **Why we missed it.** One listener had compared 12 pairs of short lines, and we skipped the release gate.
 - **What fixed it.** Nothing in the file. The model pages now tell you to use the 8-bit file for those three languages, and to keep Cantonese pieces to about 35 characters with the 4-bit file.
-- **In your build:** `convert` makes a 4-bit file unless you set `q4_0 = false` under `[convert]`. If you keep it, test it like another model. `recipe.py languages` does: it holds the 4-bit file against the 8-bit one and against the base.
+- **In your build:** `convert` makes a 4-bit file unless you set `q4_0 = false` under `[convert]`. If you keep it, test it like another model. Every test here does that now, and `recipe.py ready` refuses a 4-bit file that has only the 8-bit file's results. On the clips above, `recipe.py endings` rejects v0.0.5's 4-bit file.
 
 ## Our first Mandarin lost first characters
 
@@ -66,8 +66,8 @@ The most costly mistake comes first. "The base" is Qwen's public model, before o
 - **What happened.** On a few cards of a blind page, both sides were the same clip. A difference was reported on more of them than our rule allows. So we did not use the page's counts, and v0.0.6 has not passed a blind test.
 - **How we found out.** Those cards were there for this.
 - **Why we missed it.** The likely cause is the page: when you answer one card, the next card starts to play at once, so you can miss its beginning.
-- **What fixed it.** Nothing here yet. Pages from `recipe.py pages` still do that.
-- **In your build:** press the space bar to hear a card again before you answer. No command here adds cards with one clip on both sides.
+- **What fixed it.** Pages from `recipe.py pages` now stay silent until you press the space bar or the letter of a side. Nobody has listened to such a page yet, so we do not know whether that was the cause.
+- **In your build:** keep `same_clip = 4` under `[pages]` in `recipe.toml`. Four cards then play one clip on every side. `recipe.py listened` says how many of them the listener called different, and with more than one the listening does not count.
 
 ## An averaged voice was flatter
 
