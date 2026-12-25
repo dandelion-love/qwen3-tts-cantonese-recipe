@@ -8,6 +8,8 @@ The recipe trains the 1.7B base by default. To build on `Qwen/Qwen3-TTS-12Hz-0.6
 2. Give each voice's clips in `[bake].voice_audio` (`hk_voice_343 = ["/path/clip.flac", ...]`). The 0.6B talker's codec embedding is 1024 wide; the released voice rows are 2048 wide, so they cannot be copied and no slice of one is the same voice. `bake_voices.py` refuses the copy and instead runs the 0.6B speaker encoder (from the language export, which keeps it) over the clips at 24 kHz and writes the fp32 mean, the same arithmetic the speaker phase uses for row 3000. For one of our voices, the mean of many clips [measured flatter than one clip](what-went-wrong.md#an-averaged-voice-was-flatter), so try both. A voice with neither a same-width source row nor clips is refused. `VOICE_SOURCE` may stay unset when every voice has clips. Every voice in `[bake].voices` needs clips, including row 3001.
 3. Set `q4_0 = false` in `[convert]`. By default the stage also makes a 4-bit file, for either size, and we have released none for the 0.6B. `recipe.py convert` then converts with the same pinned runtime; its converter handles both sizes. A 0.6B `custom_voice` export converts without voice instructions (the converter enables them on `1b7` only).
 
+`run` also adds a Mandarin row on this base ([how](other-languages.md#what-run-does)). That has never been tried on the 0.6B. If no step gets through, the run stops and says so, and `add = false` under `[language_row]` leaves the row out.
+
 `python src/test_model_size.py` checks the size setting and the bake command; `python src/bake_voices.py --self-test` checks the copy, the refusals and the derivation against a 1024-wide target with a small real speaker encoder.
 
 ## Full fine-tuning on a 12 GB card

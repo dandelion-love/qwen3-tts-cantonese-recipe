@@ -45,5 +45,6 @@ THIRD-PARTY COMPONENTS (fetched or built by the user unless marked vendored)
     meyda 5.6.3                            MIT
 
   Evaluation models, fetched by the user and used only to measure: Qwen/Qwen3-ASR-1.7B and
-  Qwen/Qwen3-ForcedAligner-0.6B (Apache-2.0), iic/SenseVoiceSmall (FunASR), speechbrain/spkrec-ecapa-voxceleb.
+  Qwen/Qwen3-ForcedAligner-0.6B (Apache-2.0), iic/SenseVoiceSmall (FunASR), speechbrain/spkrec-ecapa-voxceleb,
+  openai/whisper-large-v3.
   Check each model card's licence before redistributing anything they produce.

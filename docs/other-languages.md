@@ -1,8 +1,103 @@
 # Keeping the other languages
 
-`python recipe.py languages` [tells you which languages a build has kept](release-gate.md#every-language). This page is about keeping them.
+v0.0.5 was trained on Cantonese alone and lost the base's Mandarin, most likely for that reason: it reads Mandarin sentences in Cantonese ([what went wrong](what-went-wrong.md#mandarin-was-lost)). There are three ways to keep a language:
 
-Off by default. v0.0.5 was trained without this and lost its Mandarin, most likely for that reason: it reads Mandarin sentences in Cantonese ([what went wrong](what-went-wrong.md#mandarin-was-lost)). A build that leaves it off trains the same way, so it most likely loses Mandarin too. That was not tested.
+1. **`run` adds a Mandarin row after the training.** This is the default, and the next section is about it.
+2. [Give any finished model one language back](#giving-a-finished-model-one-language-back), by hand.
+3. [Train the other languages beside the Cantonese](#training-other-languages-beside-the-cantonese). Off by default, and never tried on a full-size model.
+
+`python recipe.py languages` [tells you which languages a build has kept](release-gate.md#every-language).
+
+## What `run` does
+
+`python recipe.py run --profile 1_7b` trains the Cantonese, puts your voice in, and then does this with the model it has just made:
+
+| Stage | What it does | Time on a 12 GB RTX 3080 Ti |
+|---|---|---|
+| `row-start` | Converts your model as it is. Puts your voice on the untouched base, and converts that too | 2 to 3 min, no card |
+| `row-lines` | Chooses sentences from the Common Voice zh-HK archive | under 1 min, no card |
+| `row-clips` | The untouched base reads them in Mandarin, in your voice. Recognisers sort the clips | 26 and 30 min for v0.0.6 |
+| `row-train` | Trains one row of 2,048 numbers, and nothing else | 73 and 75 s for v0.0.6 |
+| `row-choose` | Chooses one of the three saved steps by the rule below | about 12 min |
+| `convert` | Converts the model with the row, and checks that nothing but the row was added | about 1 min more |
+| `languages` | At the end: every language of both files against the untouched base | about 35 min, and 10 more when some languages need a second look |
+
+**That adds about an hour and a half** to the 8 hours or more of the rest. It is an estimate: the times of `row-clips` and `row-train` were measured when v0.0.6 was built, and the others are put together from measured parts.
+
+- **What you ask for.** `chinese` is Cantonese, as in our releases. `cmn` and `mandarin` are Mandarin. The base's nine other languages keep their names.
+- **Whose voice.** Yours: `speaker_name` under `[train]`. No clip, hash or list of ours is used.
+- **What the row learns from.** The untouched base still speaks Mandarin, so it is the teacher. The sentences are Common Voice zh-HK transcripts (CC-0) that read as plain written Chinese, by the rule in `src/row_lines.py`. `src/row_clips.py` keeps a clip only if both Qwen3-ASR and SenseVoice read it back right, SenseVoice hears Mandarin, and its speed and length are usual. Before that it has to catch clips that were spoiled on purpose.
+- **Your Cantonese stays as it was.** The row is the only thing that changes. The export is compared with your model byte for byte, and so is each converted file, before the quantising to 4 bits. `row-choose` also reads six sentences in Cantonese with the row and without it, and stops if one sample differs.
+- **Disk.** 20 GB have to be free when it starts. The most in use at one time is about 15 GB, and about 11 GB stay: your model with the row, its converted files, and the two that `row-start` made. You can delete the last two after the test. Another test makes the base's again.
+
+### What you have to download for it
+
+`python recipe.py check --profile 1_7b` names each thing that is missing, and so does `run` before its first stage. [Commands](commands.md) has the download commands.
+
+| What | Size | Licence | If it is missing |
+|---|---|---|---|
+| Common Voice zh-HK 27.0, the archive itself (`CV_ZHHK_MDC_ARCHIVE`). The training uses it too, but a set that is already selected does not replace it here | see its page | CC-0 | nothing starts |
+| Qwen3-ASR and SenseVoice, which the other tests use too | | see their pages | nothing starts |
+| Whisper large-v3 | about 3 GB | see its page | nothing starts |
+| google/fleurs (`FLEURS_ROOT`): people reading sentences in every language | about 2.3 GB | CC BY 4.0 | the files are made, and then the run ends with an error |
+| Our v0.0.1 (`BASELINE_GGUF`) | | | the files are made, and Cantonese is "not shown" in the test |
+
+**Without google/fleurs you do not lose your model.** The files are finished and stay where they are. The run says that nobody has checked their languages, and ends with an error. Download the sentences and give the same command again: only the test is run.
+
+### How the step is chosen
+
+The training saves the row at steps 100, 200 and 300. Each one reads 40 sentences that it was not trained on, one clip each, and so does the untouched base. The rule is in `src/row_choice.py`, and its numbers are under `[language_row.choice]` in `recipe.toml`.
+
+**First, known answers.** The recognisers have to notice clips whose first characters were cut off, and the base has to read at least 32 of the 40 right. Sentences that the base fails at are left out. If this does not hold, no step is chosen.
+
+**Then a step is refused** if any of these is true:
+
+- both recognisers missed the first character of a sentence, even once;
+- fewer than 95 in 100 of its clips are heard as Mandarin;
+- for one recogniser, it misread over 5 characters in 100 more than the base;
+- more than one clip ran on without an end, or was far too slow or too fast.
+
+**Of the steps that are left**, the one with the fewest missed first characters is used, then the most clips heard as Mandarin, then the fewest misread characters, then the earliest step.
+
+**If no step is left, the run stops**, says what each step failed at, and leaves your Cantonese model as it was. Then you can:
+
+- change `seed` under `[language_row.train]` and give the same command again. Only the row is trained and chosen again;
+- set `add = false` under `[language_row]` and finish without Mandarin.
+
+A score can refuse a step here. It never says that a voice sounds good.
+
+**On rows we already had**, the rule gives these answers. Each row had three saved steps that read 24 sentences:
+
+| Row | Steps 100, 200, 300 | The rule |
+|---|---|---|
+| v0.0.6's, seed 1 | No first character missed. 300 is level with 200, and 100 misread a little more | 200, the released one |
+| The other candidate, seed 2 | Step 200 missed one first character | 300, the one we had chosen too |
+| The row that [lost first characters](what-went-wrong.md#our-first-mandarin-lost-first-characters) | 4, 4 and 7 of 24 first characters missed | none: the run would stop |
+
+Those numbers were counted again from saved readings. They also helped us to write the rule, so they are no proof of it.
+
+### Cantonese alone
+
+```toml
+[language_row]
+add = false
+```
+
+`run` then leaves out the `row-` stages, and says at its start and at its end that Mandarin is most likely lost. It still ends with the test of every language. If Mandarin is lost, that test rejects the files, so the run ends with an error. The files are finished all the same. To publish them as they are, [write down that you do](release-gate.md#is-it-ready).
+
+If you turn the setting on later, the same command adds the row to the finished model without training it again.
+
+### What is not proven
+
+- **The whole way has not been run on a graphics card.** Every stage ran on a small made-up model with stand-ins for the renderer and the recognisers (`python src/test_added_row.py`, `python src/test_row_choice.py`). The stages up to `row-train` are the ones that built v0.0.6 on a card.
+- **It has not been tried on another model than v0.0.5**, or in a voice other than `hk_voice_343`. A build from another voice, or on the 0.6B base, may find no step.
+- **No person has judged the Mandarin of a new build.** One Cantonese speaker accepted v0.0.6's. Recognisers do not hear an accent, a wrong tone or a click. So listen to it, or ask somebody who speaks Mandarin.
+- **A row can lose first characters and get through.** With 40 sentences, a row that loses one in 10 is let through about once in 70 times for each step, and one that loses one in 100 about two times in three.
+- **Nine other languages.** The row does not touch them, but the training before it may have harmed them. The test at the end is there for that.
+
+## Training other languages beside the Cantonese
+
+This is another method, off by default.
 
 The renderer names a language with one row of the codec table in the prompt. v0.0.5 was trained on Cantonese alone, every row on the prompt with no language, so nothing in training kept the other languages in place. With a `[train.languages]` table in `recipe.toml`, each training row's `language` field picks its prompt, and rows in other languages (`REPLAY_SET`: the trainer's row format plus `language`) are trained beside the Cantonese ones. `trainer/languages.py` says what each key of the plan does.
 
@@ -23,7 +118,7 @@ This table is the plan for such a training. No full-size model has been trained 
 
 ## Giving a finished model one language back
 
-**For a Mandarin row in the released v0.0.5, [Rebuild v0.0.6](rebuild-v0.0.6.md) does all of this with one command.** What follows is for another model or another language.
+**`run` does this for Mandarin.** For a model that `run --profile 1_7b` made before it could, give the same command again: it finds the training finished and adds the row. For the released v0.0.5, [Rebuild v0.0.6](rebuild-v0.0.6.md) does it. For a merged model from somewhere else, [Commands](commands.md#a-mandarin-row-for-a-model-from-somewhere-else) has the stages. What follows is for another language, or to do it by hand.
 
 A model already trained on one language can get another back without touching what it does, by training that language's row alone. `trainer/train_language_rows.py` freezes every weight, copies `chinese` from the model (or from `--copy_from`) to the unused row 2087, and trains those 2,048 numbers on clips of the language:
 
@@ -83,7 +178,7 @@ What to know:
 | Character error above the base's, Qwen3-ASR | +0.050 | -0.001 | +0.001 | |
 | Character error above the base's, whisper | +0.070 | +0.002 | +0.003 | |
 
-- **How the two steps were chosen.** Steps 100, 200 and 300 of each seed read 24 other sentences, one take each. They were ranked by the fewest first characters missed, then the most takes heard as Mandarin, then the lowest error, then the earliest step. Seed 2's step 200 lost 1 first character of 24 there. So render every checkpoint of your own run before you choose one.
+- **How the two steps were chosen.** Steps 100, 200 and 300 of each seed read 24 other sentences, one take each. They were ranked by the fewest first characters missed, then the most takes heard as Mandarin, then the lowest error, then the earliest step. Seed 2's step 200 lost 1 first character of 24 there. So render every checkpoint of your own run before you choose one. `run` does that by [the rule above](#how-the-step-is-chosen).
 - **The other languages.** 39 takes for each seed gave the same samples as v0.0.5: 6 Cantonese, 6 with no language named, and 27 in the nine other languages.
 - **What this does not show.** The sentences are short and plain, and there is one voice and one language. A recogniser does not hear a click, a clipped consonant, a wrong tone or an accent. A row that loses its first character in 3 takes of 100 could still give 0 of 120: about 3 times in 100 if each take is lost by itself, and about 16 in 100 if both takes of a sentence are lost together.
 

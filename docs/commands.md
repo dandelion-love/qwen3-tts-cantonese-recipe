@@ -31,7 +31,12 @@ python recipe.py train-lang                        # 4a  (GPU; refuses only on M
                                                    #      neither can measure, WARNING, proceeds, records card_free)
 python recipe.py train-spk                         # 4b  (GPU)
 python recipe.py bake                              # 5
-python recipe.py convert                           # 6
+python recipe.py row-start                         # 5a  a Mandarin row for the model of step 5, unless [language_row].add = false
+python recipe.py row-lines                         # 5b
+python recipe.py row-clips                         # 5c  (GPU: rendering, Qwen3-ASR; SenseVoice on the processor)
+python recipe.py row-train                         # 5d  (GPU)
+python recipe.py row-choose                        # 5e  (GPU: rendering, Qwen3-ASR, Whisper; SenseVoice on the processor)
+python recipe.py convert                           # 6   the model with the row
 python recipe.py render                            # 7a  (GPU)
 python recipe.py gate                              # 7b  (GPU: Qwen3-ASR, the aligner)
 python recipe.py card                              # 7c  (GPU: SenseVoice, ECAPA)
@@ -43,11 +48,26 @@ python recipe.py ready                             # 9   what is still untested,
 python recipe.py score                             # any time after 4a or 4b: the saved checkpoints, scored
 ```
 
-Stages 1 to 6 in one command, which also verifies the result: `python recipe.py run --profile 1_7b` (below).
+Stages 1 to 6 and 7d in one command, which also verifies the result: `python recipe.py run --profile 1_7b` (below).
 
 Add `--dry-run` to any stage to print what it would run. Every stage writes `$RECIPE_WORK/records/<stage>.json` (commands, data sha256, MLflow run id, this repository's commit) and logs to `$RECIPE_WORK/logs/`. Those records ship with any weights this recipe produces.
 
-The stages that add a Mandarin row to the released v0.0.5 all begin with `row-`. `python recipe.py run --profile v0_0_6` runs them in order: [Rebuild v0.0.6](rebuild-v0.0.6.md). To give another model another language, use the trainer by itself: [Giving a finished model one language back](other-languages.md#giving-a-finished-model-one-language-back).
+The stages that begin with `row-` add Mandarin. [What each of them does, how long it takes, and how the row is chosen](other-languages.md#what-run-does). With `--profile v0_0_6` they build the released row again, on v0.0.5, with some stages of their own: [Rebuild v0.0.6](rebuild-v0.0.6.md). For another language, use the trainer by itself: [Giving a finished model one language back](other-languages.md#giving-a-finished-model-one-language-back).
+
+### A Mandarin row for a model from somewhere else
+
+For a merged Qwen3-TTS model that you have already, in the voices that `[bake].voices` names. Its `chinese` has to be Cantonese, and it must not have a `cmn` yet. The model itself is only read.
+
+```bash
+export RECIPE_WORK=~/recipe-row                                        # a new folder
+mkdir -p "$RECIPE_WORK/train/spk"
+ln -s /path/to/your/merged-model "$RECIPE_WORK/train/spk/final_merged"
+for s in row-start row-lines row-clips row-train row-choose convert languages; do
+  python recipe.py $s --profile 1_7b || break                          # about an hour and a half on a 12 GB RTX 3080 Ti, estimated
+done
+```
+
+The converted files are filed under `key` in `[convert]`. If you have files under that name already, choose another key first.
 
 ## What an export holds
 
@@ -65,14 +85,18 @@ hf download facebook/w2v-bert-2.0 preprocessor_config.json --local-dir "$SIDON_M
 hf download Qwen/Qwen3-ASR-1.7B                                      # the measures' recogniser, from the HF cache
 hf download FunAudioLLM/SenseVoiceSmall \
     --local-dir ~/.cache/modelscope/models/iic--SenseVoiceSmall/snapshots/main   # where src/steps.py looks for it
+hf download openai/whisper-large-v3 --include "*.json" "*.txt" "model.safetensors"   # about 3 GB: chooses the Mandarin row, and tests the languages
 ```
+
+Then download [the sentences for the test of every language](#every-language-recipepy-languages), which `run` ends with. `python recipe.py check --profile 1_7b` names whatever is still missing.
 
 Those locations are where the code looks (the HF cache for the tokenizer and Qwen3-ASR; the snapshot directory above for SenseVoice, the aligner and second recogniser). The `w2v-bert-2.0-fe/preprocessor_config.json` the recipe looks for was not fetched by a recorded command; it is a `SeamlessM4TFeatureExtractor` config (80 mel bins, 16 kHz, stride 2), which is what facebook/w2v-bert-2.0 ships. Compare before relying on it.
 
 ## One command: `run --profile`
 
 `python recipe.py run --profile NAME` runs `check`, `select`, `cleanup`, `sets`, `train-lang`, `train-spk`, `bake`,
-`convert` and `verify` in that order, or the stages in the profile's own `run` list. A profile is a `[profile.NAME]`
+`row-start`, `row-lines`, `row-clips`, `row-train`, `row-choose`, `convert`, `verify` and `languages` in that order, or the
+stages in the profile's own `run` list. With `add = false` under `[language_row]` it leaves out the `row-` stages. A profile is a `[profile.NAME]`
 table in `recipe.toml` that names only what differs from the tables above it, plus its own `pins`, `release`, `stages`
 and `published` tables.
 
@@ -81,8 +105,12 @@ and `published` tables.
   trainer or runtime that differs from its pin. The base model's revision is checked when `hf download --local-dir`
   recorded it. Each selection is checked right after `select`, unless its pin is `"record"`, which means this build
   establishes it.
+- **What is missing** is named before anything starts. If the files cannot be made without it (a path, a recogniser, the
+  runtime, disk space for the row), nothing is started. If only the test at the end needs it (`FLEURS_ROOT`), the files are made, and
+  then the run ends with an error that says nobody has checked their languages.
 - **Resume.** A stage is finished when `records/<stage>.json` exists and was written by the same profile. A rerun
-  skips finished stages, but never `check` and the last check (`verify`, `row-verify`). It prints a note for a skipped
+  skips finished stages, but never `check` and the last checks (`verify`, `row-verify`, `languages`). Another `seed` under
+  `[language_row.train]` makes `row-train`, `row-choose` and `convert` again, and `add` makes `convert` again. It prints a note for a skipped
   stage that ran with another `recipe.toml`. The first stage that fails stops the run, which prints that stage's log.
 - **Convert.** It writes the q8_0 talker. With `[convert].q4_0 = true` it also writes a Q4_0 talker from the q8_0
   file, using the vendored `scripts/cp_requant.py`. Only the transformer blocks' linear weights become Q4_0; heads,
@@ -98,6 +126,9 @@ and `published` tables.
 - **Requant check.** `python recipe.py requant-check --profile 1_7b --q8 <the published q8_0 talker>` rebuilds the
   Q4_0 talker from the published q8_0 file alone, and compares it with the published Q4_0's sha256.
 
+- **Languages.** The last stage tests every language of every file that `convert` made. A lost language ends the run with an
+  error, each time that you give the command. The files stay. A language that is "not shown" is no error, and the run names it.
+
 The `1_7b` profile's release hashes are not recorded yet: this recipe without the register filter has not been
 released. `verify` reports its talkers as "not recorded" until they are.
 
@@ -107,13 +138,15 @@ released. `verify` reports its talkers as "not recorded" until they are.
 |---|---|---|
 | `train-lang` | about 7 h on v0.0.5's 62,608 rows; longer now, since the language sets are no longer register-filtered | the v0.0.5 rebuild |
 | every other stage, together | about 1 h | the v0.0.5 rebuild, about 8 h end to end |
+| the five `row-` stages | about 50 min, estimated | [stage by stage](other-languages.md#what-run-does) |
+| `languages` | about 35 min for the two files, and 10 more for a second look, estimated | [Every language](#every-language-recipepy-languages) |
 | `convert`'s Q4_0 step | 20 s (CPU) | `requant-check` on the published 1.7B q8_0 talker, under WSL |
 
 The other stages have not been timed one by one.
 
 ## Every language: `recipe.py languages`
 
-[What it tests and what it cannot hear](release-gate.md#every-language). It needs a CUDA card with 8 GB free, the GGUF runtime, Qwen3-ASR, SenseVoice, Whisper, and sentences. Download the last two once:
+[What it tests and what it cannot hear](release-gate.md#every-language). It needs a CUDA card with 8 GB free, the GGUF runtime, Qwen3-ASR, SenseVoice, Whisper, and sentences. Download the last two once. `run --profile 1_7b` ends with this stage:
 
 ```bash
 hf download openai/whisper-large-v3 --include "*.json" "*.txt" "model.safetensors"      # about 3 GB, to the HF cache
