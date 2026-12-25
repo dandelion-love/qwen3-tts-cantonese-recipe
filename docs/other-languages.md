@@ -1,6 +1,6 @@
 # Keeping the other languages
 
-Off by default. v0.0.5 was trained without this, and that cost it Mandarin: it reads Mandarin sentences in Cantonese ([what went wrong](what-went-wrong.md#mandarin-was-lost)). A build that leaves it off trains the same way, so it most likely loses Mandarin too. That was not tested.
+Off by default. v0.0.5 was trained without this and lost its Mandarin, most likely for that reason: it reads Mandarin sentences in Cantonese ([what went wrong](what-went-wrong.md#mandarin-was-lost)). A build that leaves it off trains the same way, so it most likely loses Mandarin too. That was not tested.
 
 The renderer names a language with one row of the codec table in the prompt. v0.0.5 was trained on Cantonese alone, every row on the prompt with no language, so nothing in training kept the other languages in place. With a `[train.languages]` table in `recipe.toml`, each training row's `language` field picks its prompt, and rows in other languages (`REPLAY_SET`: the trainer's row format plus `language`) are trained beside the Cantonese ones. `trainer/languages.py` says what each key of the plan does.
 
