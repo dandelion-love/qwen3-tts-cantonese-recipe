@@ -207,7 +207,7 @@ voice_audio = {}
 [convert]
 key = "recipe-h1"                          # the GGUF cache key (qwen-talker-<key>-q8_0.gguf)
 quant = "q8_0"
-q4_0 = true                                # also qwen-talker-<key>-q4_0.gguf: Q4_0 on the transformer blocks' linear
+q4_0 = true                                # also <key>-q4_0/qwen-talker-<key>-q4_0.gguf, a folder of its own: Q4_0 on the transformer blocks' linear
                                            # weights only, made from the q8_0 file by scripts/cp_requant.py; heads,
                                            # embeddings and norms stay q8_0. It loses more sentence endings than q8_0
                                            # (docs/what-went-wrong.md). Set false on a 0.6B build: nothing here does it
@@ -245,7 +245,8 @@ pause_alpha = 0.05
 # that the same day and found the opposite direction: a planted room NARROWS this measure (-5.0 dB median on 120 of
 # H1's lines), so room acoustics in v0.0.1's renders would lower its range, not raise it. The waiver is the owner's
 # judgement, not a measured confound. A7 is still measured and a firing is reported as waived_vetoes; the model card
-# must state the measured flatness. Remove the entry to restore the veto.
+# must state the measured flatness. Remove the entry to restore the veto. The reason itself is in [[set_aside]], for v0.0.5's file
+# alone: `recipe.py ready` refuses another build until its owner has decided about A7 again.
 waived = ["A7_liveliness"]
 
 # ---------------------------------------------------------------------------------------------------- 7d. every language
@@ -291,6 +292,31 @@ too_short = 0.4
 # the clip with at most this error and at most this share of the sentence's own kana is missing.
 kana = { other_error = 0.10, own_missing = 0.10 }
 
+# ---------------------------------------------------------------------------------------------------- 7e. lost endings
+[endings]
+# `recipe.py endings`: does a file lose the last words of long pieces more often than the file it is compared with?
+# (src/endings.py, docs/release-gate.md)
+min_free_mib = 8000                        # refuse to start on a card with less free memory
+
+[endings.rule]
+# These numbers were fixed before v0.0.5's 4-bit file was judged by them, and it failed. The three "least" numbers came later:
+# that test had 48 passages and 31 long pieces. The rule tries itself on made-up losses before every use.
+lost = 2                                   # an ending is lost when BOTH recognisers lack at least this many characters at the end
+alpha = [0.005, 0.02]                      # a veto: the sign test over passages at or under this, at the first and the second look
+even_passages = 2                          # a pass allows at most this many more passages worse than better,
+even_clips = 5                             # and at most this many more clips: two bad pieces can come back at every reading
+confidence = 0.975                         # one-sided, for the interval around the difference in misread characters
+worse = 0.02                               # misread text: a veto needs this much on both recognisers, and both intervals over 0
+margin = 0.05                              # and a pass needs both intervals under this
+stop = 9                                   # so many more failed clips in the first reading end the test
+quiet = 0.02                               # a clip whose loudest 10 ms are under this has failed
+cap_tokens = 500                           # a clip may run 40 s, then it is cut off
+long_chars = 36                            # the second look reads the pieces of at least this many characters
+plants = { clips = 24, min_chars = 30, cut_chars = [5, 9], named = [20, 23], whole_named = 0 }   # the known answers: of 24 clips
+                                           # with 5 and 9 characters cut off, 20 and 23 must be named, and of the whole ones none
+passages_least = 40                        # with less long prose than this the test does not start
+long_least = 24
+
 # ---------------------------------------------------------------------------------------------------- 8. pages
 [pages]
 bm = "recipe-listen"                       # your own id for this listen (letters, digits, - and _): it names the page's
@@ -299,6 +325,25 @@ stories = []                               # text ids from eval_prose, in page o
 max_chars = 0                              # 0 = cut at paragraph ends only
 blind = true
 two_recognisers = true                     # final pages: redraw chunks both recognisers hear losing text
+same_clip = 4                              # so many cards play one clip on every side. A listener who calls their sides different
+                                           # hears a difference where there is none. 0: no such cards
+same_clip_most = 1                         # more of them called different, and the listening counts as not shown
+answered_least = 0.9                       # the share of cards that must be answered
+
+# ---------------------------------------------------------------------------------------------------- 9. what is set aside
+# `recipe.py ready` refuses a build while a test is missing, stale, not shown or rejected. THE OWNER OF THE RELEASE may set a test
+# aside, and nobody else. `ready` then shows the reason in place of a result. It never shows a pass. Each entry has:
+#   test    "gate", "endings", "languages" or "listening", or a list of them
+#   part    one part of the test, by the name that `ready` prints. Leave it out for the whole test
+#   voice   the voice. Leave it out for every voice in the file
+#   files   the sha256 of each file it was decided for (at least the first 12 digits). A new build needs a new decision
+#   reason  why, in a sentence that you would put on the model page
+[[set_aside]]
+test = "gate"
+part = "A7_liveliness"
+voice = "hk_voice_343"
+files = ["4eb27e5a3434d15ca818814b8e4f0f1941716654afb8543866732b62f9227041"]   # v0.0.5's 8-bit file
+reason = "The loudness range is 0.83 dB narrower than v0.0.1's. The owner takes a change of room acoustics for the likely cause. A test with a planted room did not support that."
 
 # ---------------------------------------------------------------------------------------------------- scoring
 [score]
