@@ -22,7 +22,7 @@ THE CHECKS ON THE CHECK, before the clips are used: 16 kept clips held against t
 of 16 with their middle fifth cut out must go, and at least 22 of 24 clips of the Cantonese model must be heard as Cantonese.
 Fewer than half of the first 40 clips kept also stops the run.
 
-THE RELEASE'S OWN CHOICE. The release was chosen with a second reader that this recipe does not have (Whisper large-v3 in the
+THE RELEASE'S OWN CHOICE. The release was chosen with a second reader that this stage does not use (Whisper large-v3 in the
 place of SenseVoice's text). So the profile names which clips it kept, one bit a clip. The bits count only for the same
 clips: if yours come out the same, code for code, those are used, and the run says where the rules above would differ. If
 yours are not the same, the rules above decide.

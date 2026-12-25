@@ -1,12 +1,60 @@
 # The release gate
 
-**The gate tests Cantonese only.** Every test line is Cantonese, and the recogniser is told to expect Cantonese. That is how v0.0.5 was released without Mandarin: its voice `hk_voice_343` passed every test but A7, which was set aside, and no test asks for another language. (The files also hold a second voice, `hk_voice_777`. It failed on runaways and long pauses, and it is not supported.) [What went wrong](what-went-wrong.md#mandarin-was-lost) says how we found out.
+A build has to get through two kinds of test here. Both can reject it, and neither says that it sounds good.
 
-**v0.0.6 had one more check, and it is not implemented here.** It covered the ten languages other than Cantonese that the model lists, Mandarin among them. The model and the untouched base read the same 24 sentences in the same voice, or 48 sentences twice where the first look was not clear. Two recognisers, Qwen3-ASR and Whisper large-v3, wrote down what they heard. A language passed when, for both recognisers, the model's error was less than 0.05 above the base's, with the margin of error (95%) counted. 0.05 is 5 words in 100, or 5 characters in Mandarin, Japanese and Korean. A third recogniser, SenseVoice, also had to hear Mandarin in the Mandarin clips. The 8-bit file passed in all ten languages. The 4-bit file passed in seven, and not in Japanese, Portuguese and Italian. For your own build, [compare it with the base yourself](what-went-wrong.md#mandarin-was-lost).
+- **Every language: `recipe.py languages`.** Does the build still speak each language that its file lists? This is the test that v0.0.5 did not have.
+- **Cantonese in detail: `recipe.py gate`.** Parts A, B and C below. Every line in it is Cantonese, and the recogniser is told to expect Cantonese. v0.0.5's voice `hk_voice_343` passed every test of it but A7, which was set aside, while [its Mandarin was gone](what-went-wrong.md#mandarin-was-lost). (The files also hold a second voice, `hk_voice_777`. It failed on runaways and long pauses, and it is not supported.)
+
+## Every language
+
+`python recipe.py languages` lets the build and the untouched base read the same sentences in the same voice. Two recognisers, Qwen3-ASR and Whisper large-v3, write down what they hear. Then each language gets one word:
+
+| Word | When |
+|---|---|
+| **pass** | For both recognisers, the build's error is less than 0.05 above the base's, with the margin of error counted. 0.05 is 5 words in 100, or 5 characters in Mandarin, Cantonese, Japanese and Korean |
+| **veto** | For one recogniser, the error is more than 0.05 above the base's, with the margin of error counted. Or a quarter more of its clips failed. Or half or fewer of its Mandarin clips are heard as Mandarin, and for Cantonese the same |
+| **not shown** | Nobody tested the language, or a clip with a known answer came out wrong, or the clips differ too much to say. This is never a pass |
+
+One veto rejects the build: the command writes its records and then ends with an error.
+
+- **Which languages.** Every name that the model file lists, and the ten languages of the base. A name that nobody explained is not shown. Say what a name means in your model under `[languages.meant]` in `recipe.toml`. Here `chinese` means Cantonese.
+- **Mandarin and Cantonese** are written with the same characters, so the text cannot show which one was spoken. A third recogniser, SenseVoice, says that. A file that has no name of its own for Mandarin is asked for `chinese`, as the base is. That is how a lost Mandarin shows.
+- **Cantonese is compared with v0.0.1,** because the base does not speak it. Without `BASELINE_GGUF` it is not shown.
+- **The sentences** are not in this repository. They come from google/fleurs, which [you download](commands.md#every-language-recipepy-languages), by the rule written in `src/language_lines.py`. Or give your own. The first look is 24 sentences, one clip each. A language that stays open gets 24 more, and a second clip of all 48.
+- **Every file is tested by itself.** `convert` makes an 8-bit file and a 4-bit one, and both are rendered. The 4-bit file is compared with the 8-bit file it was made from, and with the base. It passes when it passes against the 8-bit file and shows no clear loss against the base. A 4-bit file that you name without its 8-bit file is compared with the base alone.
+
+**Clips with a known answer come first.** Some have to pass, and some have to fail. If one comes out wrong, that language gets no verdict, and no veto either:
+
+| Has to pass | Has to fail |
+|---|---|
+| Recordings of people who read the sentences: an error of 0.25 at most | The same recordings, held against the next sentence |
+| The base: within 0.05 of the people | Eight of its clips with the middle fifth cut out: each recogniser has to read at least 7 of them worse |
+| SenseVoice names the Chinese right in people's Mandarin and Cantonese, in the base's Mandarin and in v0.0.1's Cantonese | Those two kinds of Chinese are each other's wrong answer |
+
+The rule tries itself too, before every use: `[languages.rule]` has to give the right word for thirteen made-up builds, or nothing runs.
+
+**What it says about our own releases.** We gave this code the saved readings of our own tests of these files. Cantonese was not in those tests.
+
+| File | Rejected | Not shown | Passed |
+|---|---|---|---|
+| v0.0.5, 8-bit | Mandarin: none of 24 clips is heard as Mandarin, and Whisper's error is 0.092 above the base's | Japanese: its loss may be under or over 0.05, and that test had no more sentences | the other eight |
+| v0.0.6, 8-bit | | | all ten |
+| v0.0.6, 4-bit | Japanese, Portuguese | Italian | the other seven |
+
+**What it cannot hear.** A pass means that two programs could read the words back. It does not mean that a speaker would like them.
+
+- An accent, a wrong tone, a click, a clipped consonant, or a voice that no longer sounds like itself. Recognisers forgive those. Only a listener who speaks the language can say.
+- Numbers, names in another script and long passages. They are not in the sentences.
+- A loss under 0.05. A few lost endings among many clips hardly move the average ([long sentences](what-went-wrong.md#long-sentences-lose-their-last-words)).
+- Everyday Cantonese wording. SenseVoice goes by the wording as well: of 34 such clips that a listener heard as Mandarin, it was right for 18. So give it formal sentences if you use your own.
+
+**What is not proven.** The command has not yet run from end to end on a card. Its rule and its scoring gave the words in the table above. The three recognisers read eight recordings through it, on a processor. Its other steps, the rendering among them, ran only with [stand-ins for the models](clean-room.md#what-was-checked-and-what-was-not).
+
+## Cantonese in detail
 
 A candidate is tested against **v0.0.1**, the first release, on the same lines, seeds and backend, and **every voice it ships** is tested on its own. The tests may veto; they never close. Release needs no veto, the owner's listen, the GGUF loading in Studio with its voices listed, and weights trained by this repository alone. v0.0.6 did not meet the last two in full (below).
 
-**v0.0.6** adds a Mandarin row to v0.0.5 and changes nothing else in the model, so Parts A and B were not run again: in the check of the added row, its Cantonese takes had the same samples as v0.0.5's. For Part C, one Cantonese speaker listened to its Mandarin and its English and accepted both. It was released without being loaded in Studio. It was loaded in ggtts, which lists its two voices, and in qwen3-tts.cpp, which spoke in both of them. Its Mandarin row was trained with this repository's code, on clips chosen with [a second recogniser that this repository does not have](rebuild-v0.0.6.md#how-the-clips-are-chosen).
+**v0.0.6** adds a Mandarin row to v0.0.5 and changes nothing else in the model, so Parts A and B were not run again: in the check of the added row, its Cantonese takes had the same samples as v0.0.5's. For Part C, one Cantonese speaker listened to its Mandarin and its English and accepted both. It was released without being loaded in Studio. It was loaded in ggtts, which lists its two voices, and in qwen3-tts.cpp, which spoke in both of them. Its Mandarin row was trained with this repository's code, on clips chosen with [a second recogniser that the step does not use here](rebuild-v0.0.6.md#how-the-clips-are-chosen).
 
 ![Part A, Part B and Part C, and what release needs](images/gate.svg)
 

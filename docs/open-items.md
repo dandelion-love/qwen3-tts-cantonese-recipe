@@ -1,6 +1,6 @@
 # Open items
 
-- **The check of the other languages** that v0.0.6 had is not here ([the release gate](release-gate.md)). Nothing in this repository tells you by itself that a build has lost a language.
+- **`recipe.py languages`** has not yet run from end to end on a card. Its rule and its scoring gave the right words for the saved readings of v0.0.5 and v0.0.6 ([the release gate](release-gate.md#every-language)); its rendering ran only with stand-ins. `run` does not start it: run it yourself before you publish.
 - **Lost endings** of long pieces are not repaired, and no test here counts them by themselves ([what went wrong](what-went-wrong.md#long-sentences-lose-their-last-words)).
 - **`render` after a default `convert`** stops, because `convert` puts the 8-bit and the 4-bit talker in one folder and `src/render_short.py` accepts one. Move the 4-bit file to its own folder first ([commands](commands.md#one-command-run---profile)).
 - **Listening pages** play the next card at the tap that answers the last one, and have no cards with one clip on both sides ([what went wrong](what-went-wrong.md#a-listening-page-failed-its-own-check)).

@@ -149,7 +149,7 @@ python src/gguf_backend.py --key v0.0.6-a --speaker hk_voice_343 --language chin
 
 The rules are tested on faults first. Clips held against the wrong sentence, clips with their middle cut out, and clips in Cantonese must be caught, or the step stops. On the release's clips the first check caught 16 of 16, the second 15 of 16 and the third 24 of 24. The Cantonese clips are made by v0.0.5. This recipe has no recordings of people speaking Mandarin to test SenseVoice with.
 
-**The release's choice is not quite these rules.** It used another second recogniser, which this recipe does not have. It kept 646 of the 1,032 clips. These rules keep 673 of the same clips, and 614 are in both. If all your clips are the release's, its choice is used. If even one is not, the rules decide, and the step says so.
+**The release's choice is not quite these rules.** It used another second recogniser, Whisper large-v3, which this step does not use. It kept 646 of the 1,032 clips. These rules keep 673 of the same clips, and 614 are in both. If all your clips are the release's, its choice is used. If even one is not, the rules decide, and the step says so.
 
 ## The two candidates
 

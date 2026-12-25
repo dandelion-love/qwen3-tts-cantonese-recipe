@@ -435,7 +435,7 @@ clips_sha256 = "d7ceaf194a0c61a8c5c34d840bb2302882a0d28f79625ee097ddc270732e7875
 train_sha256 = "306d2b43719f9d1abdc9df283a7af617682b152335dc33ffbb59892f2c2e5c4c"       # 557 clips
 dev_sha256 = "03675a0d8e0b1754632c4dd05fd102715b8e831b86c58fd316e0fba58a30dc04"         # 83 clips
 # Which of the 1,032 passed, one bit a clip in the order of the list: 646, and the first 640 were used. The release was
-# judged with a second reader that this recipe does not have, so its choice is written down here (src/row_clips.py).
+# judged with a second reader that this stage does not use, so its choice is written down here (src/row_clips.py).
 kept = [
     "abce6afd5fe3de7faf7f53f52670b6bc933f0639cf95733dadeaba69de7e36be",
     "64a96fd9d24f3bae876fdd78bf2ed31fbf39ea7b9f61fa47fb47dcbd74fbf5f6",

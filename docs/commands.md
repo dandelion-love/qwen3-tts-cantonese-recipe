@@ -20,6 +20,7 @@ export VOICE_SOURCE=~/models/release-merged        # a merged checkpoint carryin
 export BASELINE_GGUF=~/.qwen-tts-gguf/v0.0.1       # v0.0.1 converted to GGUF
 export EVAL_LINES=~/eval/held-out-lines.jsonl      # {"digest", "text"} per line, 200 lines
 export EVAL_PROSE=~/eval/prose                     # <id>.txt: title, blank line, paragraphs; plus about.json
+export FLEURS_ROOT=~/datasets/fleurs               # google/fleurs: sentences read aloud in many languages (below)
 
 python recipe.py check                             # paths, modules, runtime, free card memory
 python recipe.py select                            # 1
@@ -34,6 +35,7 @@ python recipe.py convert                           # 6
 python recipe.py render                            # 7a  (GPU)
 python recipe.py gate                              # 7b  (GPU: Qwen3-ASR, the aligner)
 python recipe.py card                              # 7c  (GPU: SenseVoice, ECAPA)
+python recipe.py languages                         # 7d  (GPU: rendering, Qwen3-ASR, Whisper; SenseVoice on the processor)
 python recipe.py pages                             # 8   (GPU: the redraw)
 python recipe.py score                             # any time after 4a or 4b: the saved checkpoints, scored
 ```
@@ -103,6 +105,38 @@ released. `verify` reports its talkers as "not recorded" until they are.
 | `convert`'s Q4_0 step | 20 s (CPU) | `requant-check` on the published 1.7B q8_0 talker, under WSL |
 
 The other stages have not been timed one by one.
+
+## Every language: `recipe.py languages`
+
+[What it tests and what it cannot hear](release-gate.md#every-language). It needs a CUDA card with 8 GB free, the GGUF runtime, Qwen3-ASR, SenseVoice, Whisper, and sentences. Download the last two once:
+
+```bash
+hf download openai/whisper-large-v3 --include "*.json" "*.txt" "model.safetensors"      # about 3 GB, to the HF cache
+export FLEURS_ROOT=~/datasets/fleurs                                                    # about 2.3 GB, CC BY 4.0
+for x in cmn_hans_cn en_us ja_jp ko_kr de_de fr_fr ru_ru pt_br es_419 it_it yue_hant_hk; do
+  hf download google/fleurs --repo-type dataset --revision 70bb2e84b976b7e960aa89f1c648e09c59f894dd \
+      --local-dir "$FLEURS_ROOT" data/$x/dev.tsv data/$x/audio/dev.tar.gz
+done
+python recipe.py languages --profile 1_7b                    # the files that `convert` made
+python recipe.py languages --files MY-q8_0.gguf              # or files that you name
+python recipe.py languages --files MY-q4_0.gguf --q8 MY-q8_0.gguf      # a 4-bit file, and the 8-bit one it was made from
+```
+
+- **The base with your voice** is what a build is compared with. The stage makes it from `TTS_BASE_MODEL` and the voice rows in your export, and keeps it. If you have the file already, set `BASE_VOICE_GGUF`. Files that you name with `--files` are asked for the voices in `[eval].voices`.
+- **Cantonese** is compared with v0.0.1, so it needs `BASELINE_GGUF`. The Mandarin answer needs a sound check of SenseVoice on people's Cantonese recordings, so keep `yue_hant_hk` in the download.
+- **Your own sentences.** Set `LANGUAGE_LINES` to a file with one JSON object a line. `language` is a name from `src/language_text.py`, and `audio` is a recording of a person who reads the sentence. A language needs 24 sentences, or 48 for a second look. Without recordings the stage cannot tell whether the recognisers can score the language.
+
+  ```json
+  {"language": "japanese", "text": "...", "audio": "japanese-01.flac"}
+  ```
+
+- **If you tuned your model on these sentences**, change `order_word` in `[languages.sentences]`. The stage then picks others. With only `dev` downloaded there are few left in Japanese, Korean and Italian: add `test.tsv` and `audio/test.tar.gz` for those.
+- **Where it goes.** Clips, sentences and readings lie in `$RECIPE_WORK/languages`. Each file and voice has a record in `$RECIPE_WORK/records/tests`, without any sentence in it. The command goes on where it was stopped, and a finished run is scored again in seconds.
+- **Time.** About 25 minutes for one file and 35 for two on a 12 GB RTX 3080 Ti, and about 10 more when some languages need a second look. That is an estimate from our own runs of the same steps.
+
+### The record that a test leaves
+
+Every test writes one JSON file for each model file and voice: `$RECIPE_WORK/records/tests/<test>--<file>--<voice>.json`. `languages` and `gate` do. It names the model file by its sha256, the word of the whole test and of each part, what a person set aside, what was compared, and a hash of the material and of the rule. So a record cannot be taken for another file's, and it is stale once the rule or the sentences change. `src/verdicts.py` says what each field is.
 
 ## Render languages
 
