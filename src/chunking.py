@@ -2,7 +2,7 @@
 
 A paragraph is cut at clause punctuation into chunks of at most `hi` characters (render_story's --hi, 45 since
 2026-10-19: longer chunks read better, but at 70 the model skips whole clauses from 50-63-character chunks; none at
-26 or 45). Each chunk keeps its own closing punctuation, so the text the model
+26 or 45. A chunk over 35 can still lose its last words: docs/what-went-wrong.md). Each chunk keeps its own closing punctuation, so the text the model
 reads retains the text and punctuation (apart from surrounding whitespace).
 """
 from __future__ import annotations
