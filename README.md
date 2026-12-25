@@ -28,7 +28,7 @@ times, are in [docs/commands.md](docs/commands.md).
 
 ![Use the voice, rebuild v0.0.5, or build your own voice](docs/images/three-doors.svg)
 
-**Use the voice.** You do not need this repository. Take the [GGUF](https://huggingface.co/jmtl/hk-cantonese-cc0-qwen3-tts-GGUF) for [qwen3-tts.cpp](https://github.com/Danmoreng/qwen3-tts.cpp) or [Qwen-TTS Studio](https://github.com/hobpond/qwen-tts-studio), or the [adapter](https://huggingface.co/jmtl/hk-cantonese-cc0-qwen3-tts) for Python; both cards say how. The speaker is `hk_voice_343`. To render it, use [ggtts](https://github.com/dandelion-love/ggtts). ggtts 1.1.3 and earlier cannot ask for v0.0.6's Mandarin: for that, build the patched qwen3-tts.cpp with `scripts/build_gguf_runtime.sh`.
+**Use the voice.** You do not need this repository, unless you want v0.0.6's Mandarin from the GGUF. Take the [GGUF](https://huggingface.co/jmtl/hk-cantonese-cc0-qwen3-tts-GGUF) for [qwen3-tts.cpp](https://github.com/Danmoreng/qwen3-tts.cpp) or [Qwen-TTS Studio](https://github.com/hobpond/qwen-tts-studio), or the [adapter](https://huggingface.co/jmtl/hk-cantonese-cc0-qwen3-tts) for Python; both cards say how. The speaker is `hk_voice_343`. To render it, use [ggtts](https://github.com/dandelion-love/ggtts). ggtts 1.1.3 and earlier cannot ask for v0.0.6's Mandarin. The adapter in Python can, and so can the patched qwen3-tts.cpp that `scripts/build_gguf_runtime.sh` in this repository builds.
 
 **Rebuild v0.0.5.** Check out the tag `v0.0.5` and follow [docs/rebuild-v0.0.5.md](docs/rebuild-v0.0.5.md). Seeded training is bit-exact on the same inputs; the talker md5 to match is `672040405ec852babf6accc15d82f81a`. About 8 hours end to end on an RTX 3080 Ti.
 
