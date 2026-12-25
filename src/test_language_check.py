@@ -787,9 +787,29 @@ class Stage(Whole):
 
     def test_a_veto_is_written_down_and_then_ends_in_an_error(self):
         self.file("lost.gguf", BASE_LIST, drops=fine, spoken=says)
-        self.refused("languages rejects lost.gguf, my_voice: mandarin", self.stage, "lost.gguf")
+        self.refused("languages rejects lost.gguf, my_voice: mandarin. ", self.stage, "lost.gguf")
         x = self.records()["lost.gguf", VOICE]
         self.assertEqual((x["word"], x["parts"]["mandarin"]["word"], x["parts"]["english"]["word"]), (verdicts.VETO, verdicts.VETO, verdicts.PASS))
+
+    def test_a_rejection_says_what_is_left(self):
+        def file(name, **words):
+            return {"file": name, "voice": "v", "languages": {x: {"word": words.get(x, verdicts.PASS)} for x in lt.LANGUAGES}}
+        veto, open_ = verdicts.VETO, verdicts.NOT_SHOWN
+        small = file("the 4-bit file", japanese=veto, portuguese=veto, italian=open_)
+        said = recipe.rejection([file("the 8-bit file"), small])
+        for x in ("languages rejects the 4-bit file, v: japanese, portuguese. ", "Not rejected: the 8-bit file, v. It passed in every language. ",
+                  "For japanese use the 8-bit file, v. ", "For portuguese use the 8-bit file, v. ", "Mandarin and Cantonese are not affected: every file passed. ",
+                  "docs/other-languages.md"):
+            self.assertIn(x, said)
+        page = (ROOT / "docs" / "other-languages.md").read_text(encoding="utf-8")
+        self.assertIn("### " + said.split('"')[1] + "\n", page)
+        # Nothing is called safe that was not shown, or that is lost too.
+        said = recipe.rejection([file("the 8-bit file", cantonese=open_, japanese=veto), small])
+        self.assertIn("rejects the 8-bit file, v: japanese; the 4-bit file, v: japanese, portuguese. For portuguese use the 8-bit file, v. Mandarin is not affected", said)
+        self.assertNotIn("Not rejected", said)
+        said = recipe.rejection([file("the 8-bit file", italian=open_), file("the 4-bit file", mandarin=veto, cantonese=veto)])
+        self.assertNotIn("not affected", said)
+        self.assertRegex(said, "It passed in mandarin, english, .*, and this is not shown: italian")
 
     def test_what_is_missing_is_named(self):
         self.refused("set FLEURS_ROOT", self.stage, "good.gguf", fleurs="")
@@ -920,6 +940,10 @@ class BaseVoice(Case):
             self.assertFalse((Path(t) / "work" / "base-voice").exists(), "the copy is gone")
             go({VOICE: 3000})
             self.assertEqual(seen["n"], 1, "it is there already")
+            (made := Path(t) / "k" / "qwen-talker-k.gguf").write_text("another build's", encoding="utf-8")
+            go({VOICE: 3000})
+            self.assertEqual((seen.pop("n"), made.read_text(encoding="utf-8")), (2, "x"), "another build wrote to the same place")
+            seen["n"] = 1
             save_file({bv.KEY: torch.full((3072, 8), 3.0, dtype=torch.bfloat16)}, str(mine / "model.safetensors"))
             go({VOICE: 3000})
             self.assertEqual(seen["n"], 2, "the build has another voice now")

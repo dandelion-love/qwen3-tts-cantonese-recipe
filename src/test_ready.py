@@ -87,8 +87,10 @@ class Case(unittest.TestCase):
 class Folders(Case):
     def convert(self):
         r = self.r
+        r.cfg["language_row"]["add"] = False        # with the row: src/test_added_row.py, OwnRow
         export = recipe.export_dir(r)
         export.mkdir(parents=True, exist_ok=True)
+        (export / "model.safetensors").write_bytes(b"weights")
         (export / "config.json").write_text(json.dumps({"tts_model_size": "1b7", "talker_config": {"spk_id": {VOICE: 3000}}}), encoding="utf-8")
 
         def run(stage, cmd):

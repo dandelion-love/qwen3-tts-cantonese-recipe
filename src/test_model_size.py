@@ -20,6 +20,7 @@ import recipe  # noqa: E402
 def make_recipe(work: Path, train: dict | None = None, bake: dict | None = None, paths: dict | None = None):
     """A Recipe on the real recipe.toml with [paths].work at `work` and the given tables overridden."""
     r = recipe.Recipe(ROOT / "recipe.toml", dry=False)
+    r.cfg["language_row"]["add"] = False        # `convert` takes the export itself
     r.paths = {**r.paths, "work": str(work), **(paths or {})}
     r.cfg = json.loads(json.dumps(r.cfg))
     if train is not None:
@@ -32,6 +33,7 @@ def make_recipe(work: Path, train: dict | None = None, bake: dict | None = None,
 def write_export(work: Path, cfg: dict) -> Path:
     d = work / "train" / "spk" / "final_merged"
     d.mkdir(parents=True)
+    (d / "model.safetensors").write_bytes(b"weights")
     (d / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
     return d
 

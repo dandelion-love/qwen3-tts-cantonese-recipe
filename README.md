@@ -17,16 +17,30 @@ Set the paths ([docs/commands.md](docs/commands.md) lists them and the models to
 pip install -r requirements.txt
 bash scripts/build_gguf_runtime.sh                 # the pinned GGUF runtime
 python recipe.py run --profile 1_7b --dry-run      # every stage's command, and the pins checked; runs nothing
-python recipe.py run --profile 1_7b                # select > cleanup > sets > train > bake > convert > verify
+python recipe.py check --profile 1_7b              # names the paths, clips, models and downloads that are missing
+python recipe.py run --profile 1_7b                # select > cleanup > sets > train > bake > add Mandarin > convert > verify > test every language
 ```
 
+**What a fresh run gives.** A model that speaks Cantonese when you ask for `chinese`, and Mandarin when you ask for `cmn` or `mandarin`, in the voice that you train. The base's
+other nine languages are left as the training left them. With nothing changed and `VOICE_SOURCE` set, the voice is our `hk_voice_343`. For yours, see
+"Build your own voice" [below](#three-ways-in). At its end the run tests every language of every file it made against the untouched base, and a
+lost one ends it with an error. No person has judged the Mandarin of a new build, and this whole way has not yet been run on a graphics card in one go.
+The stages after the training have, once, on another model: [what is not proven](docs/other-languages.md#what-is-not-proven).
+
+**Expect the run to end with an error about the 4-bit file.** In our test of v0.0.6, the 4-bit file was rejected for Japanese and Portuguese, and Italian stayed
+unclear. The 8-bit file passed in all of the base's ten languages. In a trial on another model, the 4-bit file was rejected for Japanese and for Cantonese. A fresh build is
+trained and made smaller in the same way, so expect something like it for yours. That error comes last, and nothing is
+lost: both files are finished, and the message says which file was rejected for which language and whether Mandarin and Cantonese passed. For the rejected
+languages use the 8-bit file. [What you can do then, and what our release did](docs/other-languages.md#if-the-run-rejects-a-file-at-its-end).
+
 `run` checks the profile's pinned inputs first (base model revision, trainer, runtime, seed, and each set's selection
-once selected), and refuses an unpinned one by name. It writes `qwen-talker-<key>-q8_0.gguf`, the Q4_0 talker made
-from it, and a `SHA256SUMS`, then `verify` compares them with the profile's recorded release hashes. Rerun it to resume
+once selected), and refuses an unpinned one by name. It also looks for the downloads and paths that the later stages need, names those that are not there, and starts nothing
+while the files cannot be made without them. It writes `qwen-talker-<key>-q8_0.gguf`, the Q4_0 talker made
+from it, and a `SHA256SUMS`. Then `verify` compares them with the profile's recorded release hashes. Rerun it to resume
 after the last finished stage; a failing stage stops the run and names its log. The stages one by one, with their
 times, are in [docs/commands.md](docs/commands.md).
 
-`run` builds the files and does not test how they speak. Before you publish, ask what is missing:
+`run` tests the languages of its files and nothing else. Before you publish, ask what is missing:
 
 ```bash
 python recipe.py ready --profile 1_7b              # a table of every file, voice and test, then what to do next
@@ -35,8 +49,9 @@ python recipe.py ready --profile 1_7b              # a table of every file, voic
 `ready` ends with an error while a test is missing, belongs to an older file, or rejects the build, and it prints the commands to
 run, in order. It also asks whether a person has listened. [How it decides](docs/release-gate.md#is-it-ready).
 
-This profile trains on Cantonese alone, as v0.0.5 did, so the model most likely loses its Mandarin. `ready` does not let that pass:
-[`recipe.py languages` checks it](docs/release-gate.md#every-language), with every other language that the file lists.
+The training is on Cantonese alone, as v0.0.5's was, and that most likely takes the base's Mandarin away. So `run` gives it back
+[with one more row](docs/other-languages.md), which adds about two and a quarter hours with the test. For Cantonese alone, set `add = false` under `[language_row]`
+in `recipe.toml`. The run then says that Mandarin is most likely lost.
 
 ## Three ways in
 
@@ -59,7 +74,7 @@ This profile trains on Cantonese alone, as v0.0.5 did, so the model most likely 
 - [The release gate](docs/release-gate.md): the tests that every file must pass, the owner's listen, and how `recipe.py ready` puts them together.
 - [Measuring](docs/measuring.md): scoring saved checkpoints, and the story render checks.
 - [Building on the 0.6B base](docs/building-on-0.6b.md): the 0.6B build, and full fine-tuning on a 12 GB card.
-- [Keeping the other languages](docs/other-languages.md): training each language under its own id, off by default.
+- [Keeping the other languages](docs/other-languages.md): how `run` gives your model its Mandarin back, and how it chooses the row.
 - [Open items](docs/open-items.md): what is still a table, not code.
 - [The clean room](docs/clean-room.md): the rule before every commit, and what was checked.
 

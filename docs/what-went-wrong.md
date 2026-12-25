@@ -19,7 +19,7 @@ The most costly mistake comes first. "The base" is Qwen's public model, before o
 
   [Commands](commands.md#every-language-recipepy-languages) says what to download. A pass means that programs could read the words back. So also listen to each language that you promise, or ask somebody who speaks it.
 
-  The default profile, `1_7b`, also trains on Cantonese alone, so it most likely loses Mandarin too. We have not tested that. You can [give the language back](other-languages.md#giving-a-finished-model-one-language-back).
+  The default profile, `1_7b`, also trains on Cantonese alone. So `run` now [adds a Mandarin row](other-languages.md#what-run-does) to the model it has trained, and ends with this test. A lost language ends it with an error. The stages after the training ran on a graphics card once, and that test [rejected a 4-bit file](other-languages.md#if-the-run-rejects-a-file-at-its-end).
 
 ## Our first checks for Mandarin were wrong
 
@@ -51,7 +51,7 @@ The most costly mistake comes first. "The base" is Qwen's public model, before o
 - **How we found out.** We looked at where in the sentence the errors were.
 - **Why we missed it.** Our rule looked at the average error and at the language of the whole clip. One wrong first character hardly moves either.
 - **What fixed it.** The same clips, left whole: 0 of 120. How the cut does its harm is not known.
-- **In your build:** give `trainer/train_language_rows.py` the options `--opening_frames 2 --max_opening_loss 3`, and your held-out clips with `--dev_jsonl`. It then refuses to start when the clips are cut like these. These options are the guard. `recipe.py languages` does not count lost first characters, and `recipe.py ready` does not ask for such a count.
+- **In your build:** give `trainer/train_language_rows.py` the options `--opening_frames 2 --max_opening_loss 3`, and your held-out clips with `--dev_jsonl`. It then refuses to start when the clips are cut like these. `run` uses both options. It also counts lost first characters when it [chooses the step](other-languages.md#how-the-step-is-chosen), and refuses a step that lost one. That rule refuses all three steps of the training described here. For a row that you train by hand, the options are the guard: `recipe.py languages` does not count lost first characters, and `recipe.py ready` does not ask for such a count.
 
 ## You cannot rebuild our exact Mandarin
 
@@ -75,7 +75,7 @@ The most costly mistake comes first. "The base" is Qwen's public model, before o
 - **How we found out.** We swapped only the stored voice between two models, and the change went with it. The average alone made v0.0.1's own range 2.6 dB smaller.
 - **Why we missed it.** We had no gate yet. Its test A7 now measures this.
 - **What fixed it.** Storing the voice from one clip again brought the whole range back in the two builds where we tried it, and the released voice uses that clip. But v0.0.5 was trained later, and it and v0.0.6 still have a range 1.4 dB narrower than v0.0.1's. Test A7 refuses that, and we [set the test aside](release-gate.md) for the release. We do not know the cause. Our GGUF page for v0.0.5 gave the 1.4 dB and still said that it passed every release test, and that was wrong. One clip is no rule either: for our second voice, three single clips did no better than the average.
-- **In your build:** give each voice one clip in `[bake].voice_audio`, then try a list, and compare by ear. On the 1.7B base, also leave `VOICE_SOURCE` unset, or the recipe copies our voice over yours.
+- **In your build:** give each voice one clip in `[bake].voice_audio`, then try a list, and compare by ear. After each `bake`, give the `run` command again: the Mandarin row is made again for the new voice, and only then is the model converted. On the 1.7B base, also leave `VOICE_SOURCE` unset, or the recipe copies our voice over yours.
 
 ## What we tried that did not work
 
